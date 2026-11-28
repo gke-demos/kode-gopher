@@ -4,6 +4,10 @@ All notable changes to kode-gopher are recorded here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Security
+
+- **Bump `go.opentelemetry.io/otel` modules to `v1.47.0` across the server and sandbox images.** Resolves `GO-2026-6974` (`AttributeValueLengthLimit` bypass via `U+FFFD` runes in `go.opentelemetry.io/otel/sdk` and `go.opentelemetry.io/otel/trace`) and `GO-2026-6975` (memory allocation amplification in W3C baggage parsing in `go.opentelemetry.io/otel`). Redeploy to pick up the updated server and sandbox images.
+
 ## [0.8.0] - 2026-11-19
 
 Direct Google Cloud Secret Manager support (`sm://` URIs over Workload Identity / ADC and `SECRET_STORE=secret-manager` in `scripts/deploy-gke-server.sh`) for server OAuth and static token secrets, with automatic migration from existing Kubernetes Secrets, per-secret IAM bindings, and concrete numeric version pinning for atomic rollbacks. Redeploy the server image to pick up the new feature; the sandbox image is unchanged from `0.7.0`. Documentation: https://gke-demos.github.io/kode-gopher/.
