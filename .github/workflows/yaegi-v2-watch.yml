@@ -1,0 +1,497 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# yaegi-v2-watch: scheduled watcher that tracks upstream
+# github.com/traefik/yaegi/v2 releases, Go AOT patch-version alignment,
+# the 32-snippet differential corpus, the offline SDK smoke corpus, and
+# the Plugin.LoadCached warm-session benchmark against both the pinned
+# experiments/yaegi-v2/go.mod and @latest (in an isolated temp copy).
+# Updates a single rolling issue labeled `yaegi-v2-tracker` only when
+# tracked state changes (or force_comment=true).
+name: yaegi-v2-watch
+
+on:
+  schedule:
+    # Twice weekly: Tuesday and Friday at 13:17 UTC.
+    - cron: '17 13 * * 2,5'
+  workflow_dispatch:
+    inputs:
+      yaegi_version:
+        description: 'Candidate github.com/traefik/yaegi/v2 version to test alongside pinned (latest or v2.x.y)'
+        required: false
+        default: 'latest'
+        type: string
+      update_issue:
+        description: 'Create or comment on the rolling yaegi-v2-tracker issue when state changes'
+        required: false
+        default: true
+        type: boolean
+      force_comment:
+        description: 'Post a tracker issue comment even when tracked state is unchanged'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: yaegi-v2-watch
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            experiments/yaegi-v2/go.sum
+
+      - name: Resolve pinned and candidate Yaegi v2 versions
+        id: versions
+        env:
+          REQ_VERSION: ${{ github.event.inputs.yaegi_version || 'latest' }}
+        run: |
+          set -euo pipefail
+          if [[ "$REQ_VERSION" != "latest" ]] && [[ ! "$REQ_VERSION" =~ ^v2\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid yaegi_version input: must be 'latest' or a v2.x.y semver tag"
+            exit 1
+          fi
+
+          root_toolchain="$(sed -n 's/^toolchain \(go[0-9.]*\)$/\1/p' go.mod)"
+          sandbox_go="$(sed -n 's/^FROM \(--platform=[^ ]* \)\{0,1\}golang:\([0-9.]*\)[-@].*/go\2/p' sandbox/Dockerfile)"
+
+          pushd experiments/yaegi-v2 >/dev/null
+          pinned="$(go list -m -f '{{.Version}}' github.com/traefik/yaegi/v2)"
+          versions_line="$(go list -m -versions github.com/traefik/yaegi/v2)"
+          popd >/dev/null
+
+          latest_v2="$(python3 - "$versions_line" "$pinned" <<'PY'
+          import re, sys
+          tokens = sys.argv[1].split()[1:]
+          pinned = sys.argv[2]
+          stable = [t for t in tokens if re.match(r'^v2\.[0-9]+\.[0-9]+$', t)]
+          any_v2 = [t for t in tokens if t.startswith('v2.')]
+          if stable:
+              print(stable[-1])
+          elif any_v2:
+              print(any_v2[-1])
+          else:
+              print(pinned)
+          PY
+          )"
+
+          if [[ "$REQ_VERSION" == "latest" ]]; then
+            candidate="$latest_v2"
+          else
+            candidate="$REQ_VERSION"
+          fi
+
+          echo "root_toolchain=${root_toolchain}" >> "$GITHUB_OUTPUT"
+          echo "sandbox_go=${sandbox_go}" >> "$GITHUB_OUTPUT"
+          echo "pinned=${pinned}" >> "$GITHUB_OUTPUT"
+          echo "latest_v2=${latest_v2}" >> "$GITHUB_OUTPUT"
+          echo "candidate=${candidate}" >> "$GITHUB_OUTPUT"
+
+          echo "Root toolchain: ${root_toolchain}, sandbox/Dockerfile: ${sandbox_go}"
+          echo "Pinned yaegi/v2: ${pinned}, latest v2: ${latest_v2}, candidate: ${candidate}"
+
+      - name: Evaluate pinned experiments/yaegi-v2
+        env:
+          OUT_DIR: ${{ runner.temp }}/yaegi-v2-watch/pinned
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUT_DIR"
+          export PATH="$(go env GOROOT)/bin:$PATH"
+          export GOTOOLCHAIN=local
+
+          pushd experiments/yaegi-v2 >/dev/null
+          if go build -o "$OUT_DIR/kg-yaegi2" ./cmd/kg-yaegi2 2>"$OUT_DIR/build_error.txt"; then
+            rm -f "$OUT_DIR/build_error.txt"
+            "$OUT_DIR/kg-yaegi2" version -json > "$OUT_DIR/version.json"
+            "$OUT_DIR/kg-yaegi2" diff -modes=vm,aot -json ../yaegi-poc/testdata/diff > "$OUT_DIR/diff.json" || true
+            "$OUT_DIR/kg-yaegi2" diff -modes=vm,aot -json ./testdata/sdk > "$OUT_DIR/sdk.json" || true
+            "$OUT_DIR/kg-yaegi2" bench -aot=true -turns=8 -json > "$OUT_DIR/bench.json" || true
+          else
+            echo "Pinned build failed:"
+            cat "$OUT_DIR/build_error.txt"
+          fi
+          popd >/dev/null
+
+      - name: Evaluate candidate Yaegi v2 in isolated temp copy
+        env:
+          OUT_DIR: ${{ runner.temp }}/yaegi-v2-watch/candidate
+          WORK_DIR: ${{ runner.temp }}/yaegi-v2-candidate
+          CANDIDATE_VERSION: ${{ steps.versions.outputs.candidate }}
+          PINNED_VERSION: ${{ steps.versions.outputs.pinned }}
+        run: |
+          set -euo pipefail
+          REPO_ROOT="$(pwd)"
+          mkdir -p "$OUT_DIR"
+          rm -rf "$WORK_DIR"
+          cp -a experiments/yaegi-v2 "$WORK_DIR"
+          export PATH="$(go env GOROOT)/bin:$PATH"
+          export GOTOOLCHAIN=local
+
+          pushd "$WORK_DIR" >/dev/null
+          go mod edit -replace "github.com/gke-demos/kode-gopher/sdk/gkeutil=${REPO_ROOT}/internal/prewarm/sdk/gkeutil"
+
+          update_ok=true
+          if [[ "$CANDIDATE_VERSION" != "$PINNED_VERSION" ]]; then
+            if ! (go get "github.com/traefik/yaegi/v2@${CANDIDATE_VERSION}" && go mod tidy) 2>"$OUT_DIR/build_error.txt"; then
+              update_ok=false
+              echo "Candidate go get/tidy failed:"
+              cat "$OUT_DIR/build_error.txt"
+            fi
+          fi
+
+          if [[ "$update_ok" == "true" ]]; then
+            if go build -o "$OUT_DIR/kg-yaegi2" ./cmd/kg-yaegi2 2>"$OUT_DIR/build_error.txt"; then
+              rm -f "$OUT_DIR/build_error.txt"
+              "$OUT_DIR/kg-yaegi2" version -json > "$OUT_DIR/version.json"
+              "$OUT_DIR/kg-yaegi2" diff -modes=vm,aot -json "${REPO_ROOT}/experiments/yaegi-poc/testdata/diff" > "$OUT_DIR/diff.json" || true
+              "$OUT_DIR/kg-yaegi2" diff -modes=vm,aot -json ./testdata/sdk > "$OUT_DIR/sdk.json" || true
+              "$OUT_DIR/kg-yaegi2" bench -aot=true -turns=8 -json > "$OUT_DIR/bench.json" || true
+            else
+              echo "Candidate build failed:"
+              cat "$OUT_DIR/build_error.txt"
+            fi
+          fi
+          popd >/dev/null
+
+          # Ensure the repository checkout was not modified.
+          if [[ -n "$(git status --porcelain)" ]]; then
+            echo "::error::Repository working tree became dirty during candidate evaluation"
+            git status --short
+            exit 1
+          fi
+
+      - name: Render step summary and canonical state
+        env:
+          WATCH_DIR: ${{ runner.temp }}/yaegi-v2-watch
+          ROOT_TOOLCHAIN: ${{ steps.versions.outputs.root_toolchain }}
+          SANDBOX_GO: ${{ steps.versions.outputs.sandbox_go }}
+          PINNED_VERSION: ${{ steps.versions.outputs.pinned }}
+          LATEST_VERSION: ${{ steps.versions.outputs.latest_v2 }}
+          CANDIDATE_VERSION: ${{ steps.versions.outputs.candidate }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          watch_dir = Path(os.environ["WATCH_DIR"])
+          root_toolchain = os.environ["ROOT_TOOLCHAIN"]
+          sandbox_go = os.environ["SANDBOX_GO"]
+          pinned_ver = os.environ["PINNED_VERSION"]
+          latest_ver = os.environ["LATEST_VERSION"]
+          candidate_ver = os.environ["CANDIDATE_VERSION"]
+          run_url = os.environ["RUN_URL"]
+
+          def load_json(path: Path):
+              if not path.is_file():
+                  return None
+              text = path.read_text(encoding="utf-8").strip()
+              if not text:
+                  return None
+              try:
+                  return json.loads(text)
+              except json.JSONDecodeError:
+                  return None
+
+          def fmt_diff(rep, mode):
+              if not rep:
+                  return "ERR"
+              total = rep.get("total_snippets", 0)
+              s = (rep.get("summary") or {}).get(mode)
+              if not s:
+                  return "ERR"
+              return f"{s.get('passed', 0)}/{total}"
+
+          def summarize_build_err(path: Path) -> str:
+              if not path.is_file():
+                  return ""
+              raw_lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+              if not raw_lines:
+                  return ""
+              chosen = next(
+                  (ln for ln in raw_lines if not ln.startswith("go: downloading ") and not ln.startswith("# ")),
+                  raw_lines[-1],
+              )
+              return chosen.replace("`", "'")[:200]
+
+          def collect(slot: str):
+              d = watch_dir / slot
+              err_file = d / "build_error.txt"
+              build_ok = not err_file.exists()
+              build_err = summarize_build_err(err_file)
+              ver = load_json(d / "version.json") or {}
+              diff_rep = load_json(d / "diff.json")
+              sdk_rep = load_json(d / "sdk.json")
+              bench_rep = load_json(d / "bench.json")
+
+              aot_go = ver.get("aot_go_versions") or []
+              host_go = ver.get("host_go_version") or ""
+              patch_drift = bool(ver.get("patch_drift", False))
+              strict_ok = bool(ver.get("strict_check_ok", False))
+              allow_stale_ok = bool(ver.get("allow_stale_check_ok", False))
+
+              bench_ok = bool(bench_rep and bench_rep.get("summary", {}).get("count", 0) > 0)
+              cold_ms = (bench_rep or {}).get("cold", {}).get("total_ms")
+              warm = (bench_rep or {}).get("summary") or {}
+
+              state = {
+                  "build_ok": build_ok,
+                  "aot_go": aot_go,
+                  "patch_drift": patch_drift,
+                  "strict_check_ok": strict_ok,
+                  "allow_stale_check_ok": allow_stale_ok,
+                  "diff_vm": fmt_diff(diff_rep, "vm") if build_ok else "BUILD_FAIL",
+                  "diff_aot": fmt_diff(diff_rep, "aot") if build_ok else "BUILD_FAIL",
+                  "sdk_vm": fmt_diff(sdk_rep, "vm") if build_ok else "BUILD_FAIL",
+                  "sdk_aot": fmt_diff(sdk_rep, "aot") if build_ok else "BUILD_FAIL",
+                  "bench_ok": bench_ok,
+              }
+              details = {
+                  "host_go": host_go,
+                  "build_err": build_err,
+                  "cold_ms": cold_ms,
+                  "warm_min_ms": warm.get("min_ms"),
+                  "warm_median_ms": warm.get("median_ms"),
+                  "warm_max_ms": warm.get("max_ms"),
+                  "warm_turns": warm.get("count"),
+              }
+              return state, details
+
+          pinned_state, pinned_det = collect("pinned")
+          cand_state, cand_det = collect("candidate")
+          host_go = pinned_det["host_go"] or cand_det["host_go"] or root_toolchain
+
+          state = {
+              "host_go": host_go,
+              "root_toolchain": root_toolchain,
+              "sandbox_go": sandbox_go,
+              "pinned_version": pinned_ver,
+              "latest_version": latest_ver,
+              "candidate_version": candidate_ver,
+              "pinned": pinned_state,
+              "candidate": cand_state,
+          }
+
+          def aot_cell(st):
+              if not st["build_ok"]:
+                  return "build failed"
+              vers = ", ".join(st["aot_go"]) if st["aot_go"] else "none"
+              drift = "drift" if st["patch_drift"] else "aligned"
+              strict = "strict ok" if st["strict_check_ok"] else "strict FAIL"
+              return f"`{vers}` ({drift}, {strict})"
+
+          def bench_cell(st, det):
+              if not st["build_ok"] or not st["bench_ok"] or det["cold_ms"] is None:
+                  return "failed"
+              return (
+                  f"cold `{det['cold_ms']:.0f}ms`, "
+                  f"warm `{det['warm_min_ms']:.0f}/{det['warm_median_ms']:.0f}/{det['warm_max_ms']:.0f}ms` "
+                  f"(min/med/max, {det['warm_turns']}t)"
+              )
+
+          lines = [
+              "## Yaegi v2 Watcher Report",
+              "",
+              f"- **Host Go / `go.mod` / `sandbox/Dockerfile`:** `{host_go}` / `{root_toolchain}` / `{sandbox_go}`",
+              f"- **Pinned vs. latest `yaegi/v2`:** `{pinned_ver}` vs. `{latest_ver}` (candidate tested: `{candidate_ver}`)",
+              f"- **Workflow run:** {run_url}",
+              "",
+              "| Target | Version | AOT Go patch | 32-snippet diff (`vm` / `aot`) | SDK smoke (`vm` / `aot`) | `Plugin.LoadCached` (`-aot=true`) |",
+              "|---|---|---|---|---|---|",
+              f"| Pinned (`experiments/yaegi-v2`) | `{pinned_ver}` | {aot_cell(pinned_state)} | `{pinned_state['diff_vm']}` / `{pinned_state['diff_aot']}` | `{pinned_state['sdk_vm']}` / `{pinned_state['sdk_aot']}` | {bench_cell(pinned_state, pinned_det)} |",
+              f"| Candidate (`@latest`/input) | `{candidate_ver}` | {aot_cell(cand_state)} | `{cand_state['diff_vm']}` / `{cand_state['diff_aot']}` | `{cand_state['sdk_vm']}` / `{cand_state['sdk_aot']}` | {bench_cell(cand_state, cand_det)} |",
+              "",
+          ]
+          if pinned_det["build_err"]:
+              lines.append(f"> Pinned build error: `{pinned_det['build_err']}`")
+          if cand_det["build_err"]:
+              lines.append(f"> Candidate build error: `{cand_det['build_err']}`")
+
+          report_md = "\n".join(lines).rstrip() + "\n"
+          state_json = json.dumps(state, sort_keys=True, separators=(",", ":"))
+          (watch_dir / "state.json").write_text(state_json + "\n", encoding="utf-8")
+          (watch_dir / "report.md").write_text(report_md, encoding="utf-8")
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write(report_md)
+          print(report_md)
+          PY
+
+      - name: Update rolling tracker issue on state change
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          WATCH_DIR: ${{ runner.temp }}/yaegi-v2-watch
+          UPDATE_ISSUE: ${{ github.event.inputs.update_issue || 'true' }}
+          FORCE_COMMENT: ${{ github.event.inputs.force_comment || 'false' }}
+        run: |
+          set -euo pipefail
+          if [[ "$UPDATE_ISSUE" != "true" ]]; then
+            echo "update_issue is false; skipping tracker issue update."
+            exit 0
+          fi
+
+          gh label create yaegi-v2-tracker \
+            --repo "$REPO" \
+            --description "Automated Yaegi v2 evaluation tracker" \
+            --color "0E8A16" \
+            --force >/dev/null
+
+          issue_num="$(gh issue list \
+            --repo "$REPO" \
+            --label yaegi-v2-tracker \
+            --state open \
+            --json number \
+            --jq '.[0].number // empty' \
+            --limit 1)"
+
+          if [[ -z "$issue_num" ]]; then
+            python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          watch_dir = Path(os.environ["WATCH_DIR"])
+          report = (watch_dir / "report.md").read_text(encoding="utf-8").rstrip()
+          state = (watch_dir / "state.json").read_text(encoding="utf-8").strip()
+          body = (
+              "Rolling tracker issue maintained by `.github/workflows/yaegi-v2-watch.yml`.\n"
+              "A new comment is posted only when upstream `yaegi/v2` releases a new version, "
+              "Go AOT patch compatibility changes, or a differential/SDK test flips pass/fail.\n\n"
+              f"{report}\n\n"
+              f"<!-- yaegi-v2-watch-state: {state} -->\n"
+          )
+          (watch_dir / "issue_body.md").write_text(body, encoding="utf-8")
+          PY
+            gh issue create \
+              --repo "$REPO" \
+              --title "Yaegi v2 evaluation tracker" \
+              --label yaegi-v2-tracker \
+              --body-file "$WATCH_DIR/issue_body.md"
+            exit 0
+          fi
+
+          gh issue view "$issue_num" --repo "$REPO" --json author,body,comments > "$WATCH_DIR/issue.json"
+
+          action="$(python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          watch_dir = Path(os.environ["WATCH_DIR"])
+          force_comment = os.environ.get("FORCE_COMMENT", "false").lower() == "true"
+          cur_state_raw = (watch_dir / "state.json").read_text(encoding="utf-8").strip()
+          cur_state = json.loads(cur_state_raw)
+          issue = json.loads((watch_dir / "issue.json").read_text(encoding="utf-8"))
+
+          marker_re = re.compile(r"<!--\s*yaegi-v2-watch-state:\s*(\{.*?\})\s*-->", re.DOTALL)
+          trusted_logins = {"github-actions", "github-actions[bot]", "app/github-actions"}
+          trusted_associations = {"OWNER", "MEMBER", "COLLABORATOR"}
+
+          def is_trusted_entry(entry: dict) -> bool:
+              login = ((entry.get("author") or {}).get("login") or "").lower()
+              assoc = (entry.get("authorAssociation") or "").upper()
+              return login in trusted_logins or assoc in trusted_associations
+
+          def extract_state(text: str):
+              matches = marker_re.findall(text or "")
+              for m in reversed(matches):
+                  try:
+                      val = json.loads(m)
+                      if isinstance(val, dict):
+                          return val
+                  except json.JSONDecodeError:
+                      continue
+              return None
+
+          def sanitize_val(v) -> str:
+              return re.sub(r"[\r\n]+", " ", str(v)).replace("`", "'")[:120]
+
+          prev_state = None
+          for c in reversed(issue.get("comments") or []):
+              if not is_trusted_entry(c):
+                  continue
+              prev_state = extract_state(c.get("body", ""))
+              if prev_state is not None:
+                  break
+          if prev_state is None and is_trusted_entry(issue):
+              prev_state = extract_state(issue.get("body", ""))
+
+          def flatten(obj, prefix=""):
+              out = {}
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      p = f"{prefix}.{k}" if prefix else k
+                      out.update(flatten(v, p))
+              else:
+                  out[prefix] = obj
+              return out
+
+          changes = []
+          if prev_state is None:
+              changes.append("Initial structured state marker recorded.")
+          else:
+              prev_flat = flatten(prev_state)
+              cur_flat = flatten(cur_state)
+              for k in sorted(cur_flat.keys()):
+                  if prev_flat.get(k) != cur_flat.get(k):
+                      old_v = sanitize_val(prev_flat.get(k))
+                      new_v = sanitize_val(cur_flat.get(k))
+                      changes.append(f"`{k}`: `{old_v}` -> `{new_v}`")
+
+          if not changes and not force_comment:
+              print("skip")
+              raise SystemExit(0)
+
+          report = (watch_dir / "report.md").read_text(encoding="utf-8").rstrip()
+          change_block = ["### State changes", ""]
+          if changes:
+              change_block.extend(f"- {c}" for c in changes)
+          else:
+              change_block.append("- No state change (`force_comment=true`).")
+
+          comment = (
+              "\n".join(change_block)
+              + "\n\n"
+              + report
+              + f"\n\n<!-- yaegi-v2-watch-state: {cur_state_raw} -->\n"
+          )
+          (watch_dir / "comment.md").write_text(comment, encoding="utf-8")
+          print("comment")
+          PY
+          )"
+
+          if [[ "$action" == "comment" ]]; then
+            gh issue comment "$issue_num" --repo "$REPO" --body-file "$WATCH_DIR/comment.md"
+          else
+            echo "No state change detected since last tracker update; skipping issue comment."
+          fi
