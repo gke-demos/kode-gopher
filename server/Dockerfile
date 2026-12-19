@@ -27,7 +27,7 @@
 # Build from repo root:
 #   docker build -t kode-gopher-server -f server/Dockerfile .
 
-FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm@sha256:894a46c48505f54cdf650e6dec666abde7098f90454bdeba9a7d2866d18f9870 AS build
 ARG TARGETOS TARGETARCH
 # Extra -ldflags, e.g. version stamping from the release workflow.
 ARG LDFLAGS=""
