@@ -80,7 +80,7 @@ func parseRunFlags(args []string) (*runFlags, error) {
 	f := &runFlags{}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.StringVar(&f.scenarios, "scenarios", "dev/evals/scenarios", "scenario tree")
-	fs.StringVar(&f.set, "set", scenario.SetK8s, "scenario set: k8s (the eval's kind cluster) or gcp (a live project; opt-in)")
+	fs.StringVar(&f.set, "set", scenario.SetK8s, "scenario set: k8s or hard (the eval's kind cluster; hard needs --judge-model) or gcp (a live project; opt-in)")
 	fs.StringVar(&f.only, "only", "", "comma-separated scenario ids (default: the whole set)")
 	fs.StringVar(&f.drivers, "driver", "claude", "comma-separated agent harnesses: claude, core-agent")
 	fs.StringVar(&f.claudeBin, "claude-bin", "", "Claude Code binary, for the claude driver and the judge (default: claude on PATH)")
@@ -106,6 +106,11 @@ func parseRunFlags(args []string) (*runFlags, error) {
 	}
 	if f.set == scenario.SetGCP && f.project == "" {
 		return nil, errors.New("--set gcp needs --project")
+	}
+	if f.set == scenario.SetHard && f.judgeModel == "" {
+		// Its facts carry no match patterns: without the judge no run
+		// would get a verdict.
+		return nil, errors.New("--set hard needs --judge-model")
 	}
 	if f.kubeconfig == "" {
 		f.kubeconfig = filepath.Join(f.state, "kubeconfig")

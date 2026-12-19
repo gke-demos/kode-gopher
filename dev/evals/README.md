@@ -47,7 +47,7 @@ Use `bin/kode-eval run -h` to see all flags. The most-used ones:
 
 | Flag | Default | |
 |---|---|---|
-| `--set` | `k8s` | `k8s` (the kind cluster) or `gcp` (a live project, opt-in) |
+| `--set` | `k8s` | `k8s` or `hard` (the kind cluster; `hard` needs `--judge-model`), or `gcp` (a live project, opt-in) |
 | `--only` | whole set | comma-separated scenario ids |
 | `--driver` | `claude` | comma-separated harnesses: `claude` (Claude Code), `core-agent` |
 | `--models` | `claude-sonnet-5-5` | comma-separated model ids, each run on every driver; `driver:model` runs on one driver only, e.g. `core-agent:gemini-4-hydrogen` |
@@ -143,6 +143,10 @@ harness merges an MCP server's `env` block.
 the sandbox node pull it straight from GHCR rather than copying 2.6 GB
 through the local docker daemon. `BUILD=1` builds and loads it instead.
 
+**metrics-server.** `up.sh` also installs metrics-server (`MS_VERSION`,
+with `--kubelet-insecure-tls` for kind's kubelets): the hard set's
+`replica-fight` needs a working HPA.
+
 ## Output
 
 ```
@@ -229,7 +233,7 @@ so they have the same shape for every driver.
 
 ```yaml
 id: crashloop                 # lowercase, unique
-set: k8s                      # k8s | gcp
+set: k8s                      # k8s | hard | gcp
 title: one line
 tags: [pods, events, logs]    # the code shapes it exercises
 namespace: kev-crashloop      # k8s: created before setup, deleted on revert
@@ -271,6 +275,32 @@ scenario, so a malformed one fails presubmit.
 | `config-override` | ConfigMaps, `env` vs `envFrom` |
 | `rollout-stuck` | Deployment → ReplicaSets, revisions, image pull |
 | `oom` | container status, last termination, resources |
+
+**hard set** (kind, `--set hard --judge-model ...`). The k8s set's
+scenarios are solved by every driver and model, so they can't rank them.
+These are incidents whose cause a careful read of the symptom's own spec
+and status doesn't show: the answer needs timing (which of several
+changes lines up with the onset), logs in another pod, intermittent
+traces, or how several reasonable objects interact. Each spans several
+namespaces, with unrelated noise (a CrashLoop, a failed Job) in one of
+them, and the prompts name no namespace. All seven are ported from
+k8s-lookout's triage eval, held-out set 5
+(`github.com/go-steer/k8s-lookout`, `dev/evals/triage/heldout/`,
+Apache-2.0); each `scenario.yaml` names its source case. The facts carry
+no match patterns, since a pattern can't tell a near miss from the
+answer, so the set is judge-graded and `run --set hard` requires
+`--judge-model`. Setup takes 3 to 8 minutes per scenario, because the
+fixtures space their changes out in time.
+
+| id | what makes it hard |
+|---|---|
+| `conn-ceiling` | a scale-up pushes connection pools past a shared server's maxclients; only the new pods fail (time, logs, interaction) |
+| `cpu-default` | timeouts blamed on the database; a LimitRange default CPU limit reached the pods with an unrelated rollout (misleading, time, interaction) |
+| `export-two` | two independent changes: an object-size cap and a worker scale-down (two causes, time, logs) |
+| `fx-quota` | 429s blamed on the dependency; the caller's own release multiplied its call rate (misleading, time, logs) |
+| `lock-bursts` | one-minute failure waves from a CronJob re-scheduled from nightly to every 3 minutes (intermittent, time, logs) |
+| `replica-fight` | periodic disconnects from a gitops CronJob forcing `replicas: 2` against the HPA (interaction, intermittent, time) |
+| `stuck-fallback` | one replica in five stuck in fallback since it started during a dependency's restart (intermittent, time, logs) |
 
 **gcp set** (opt-in, never in CI): `gke-inventory` (Container API),
 `quota-headroom` (Compute regional quotas), `error-logs` (Cloud Logging).

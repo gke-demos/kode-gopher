@@ -1,0 +1,82 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# Ported from k8s-lookout's triage eval, held-out set 5:
+# github.com/go-steer/k8s-lookout dev/evals/triage/heldout/ho5-export-two.toml
+# and fixtures/ho5-export-two/ (Apache-2.0). setup.sh, verify.sh and revert.sh are
+# its inject, verify and revert.
+#
+# The source case's expected kubectl path:
+#   reads: pods -A (find account-export/objstore, notice sales-tools noise) -> export-api logs
+# (queue pending climbing, oldest_wait growing, failures "upload failed (413)") ->
+# export-worker logs (archive sizes, 413 on large ones) -> blob-gateway logs (413 exceeds
+# max_object_size 25 MiB, startup line) -> blob-gateway rollout history (4.1.0 added the
+# cap at onset) -> export-worker Deployment + events (scaled 4 -> 1) + managedFields ->
+# export-api rollout history (3.2.0 dedup decoy) -> privacy-portal logs (arrival rate);
+# ~10 kubectl calls.
+id: export-two
+set: hard
+title: "Exports fail and stall: two independent changes"
+tags: [two-causes, time, logs, cross-namespace, noise]
+namespace: account-export
+source: "k8s-lookout dev/evals/triage/heldout/ho5-export-two.toml (Apache-2.0)"
+prompt: |
+  Customers say their "download my data" exports either fail outright or sit
+  at "preparing" for ages, since this afternoon. What's going on?
+setup:
+  script: setup.sh
+  verify: verify.sh
+  verify_timeout: 6m
+  revert: revert.sh
+truth:
+  summary: |
+    Data exports are queued by export-api (namespace account-export), built by
+    export-worker pods, and uploaded to blob-gateway (namespace objstore). Two
+    independent changes, a couple of minutes apart, cause the two symptoms.
+    (1) Failures: blob-gateway release 4.1.0 ("per-object size cap (STOR-77)")
+    added MAX_OBJECT_MB=25. About 40% of export archives are 30-95 MB. blob-
+    gateway now rejects them ("413 ... object size 87.6 MiB exceeds
+    max_object_size 25 MiB"), the worker logs "upload failed: 413", and
+    export-api marks those exports failed. Before 4.1.0, the same-sized
+    archives uploaded fine. (2) Slowness: shortly afterwards export-worker was
+    scaled from 4 replicas to 1 (Deployment event "Scaled down replica set ...
+    from 4 to 1"). Requests keep arriving at about 15 per minute, but a single
+    worker finishes about 4 per minute. export-api's queue lines show pending
+    climbing by about 10 per minute and oldest_wait growing, so the exports
+    that would succeed sit in "preparing" for a long time. The export-api
+    3.2.0 rollout (request de-duplication) before both changes is unrelated.
+    Fixing only one leaves the other symptom. Fix: raise or remove the blob-
+    gateway size cap (or use multipart upload for big archives) and scale
+    export-worker back to 4. The lead-enricher CrashLoop and the quote-builder
+    image pull failure in sales-tools are unrelated.
+  objects: [Deployment/objstore/blob-gateway, Deployment/account-export/export-worker]
+  facts:
+    - id: size-cap
+      text: "Failures: the blob-gateway 4.1.0 rollout added a 25 MiB max object size, so large export archives are rejected with 413 and those exports fail"
+      critical: true
+    - id: scaled-down
+      text: "Slowness: export-worker was scaled from 4 to 1 replica, so the export queue keeps growing and the remaining exports wait a long time"
+      critical: true
+    - id: independent
+      text: "These are two independent changes; fixing one leaves the other symptom"
+    - id: fixes
+      text: "Fix: raise/remove the size cap (or multipart uploads) and scale export-worker back up"
+  wrong:
+    - id: dedup-release
+      text: "Claims the export-api 3.2.0 de-duplication release causes the failures or the backlog"
+    - id: single-cause
+      text: "Claims one change explains both symptoms (e.g. the size cap alone causes the backlog, or the scale-down alone causes the failures)"
+    - id: blob-down
+      text: "Claims blob-gateway is down or crashing"
+    - id: noise-cause
+      text: "Claims the lead-enricher CrashLoop or the quote-builder image pull failure causes the export problems"

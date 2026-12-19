@@ -1,0 +1,82 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# Ported from k8s-lookout's triage eval, held-out set 5:
+# github.com/go-steer/k8s-lookout dev/evals/triage/heldout/ho5-fx-quota.toml
+# and fixtures/ho5-fx-quota/ (Apache-2.0). setup.sh, verify.sh and revert.sh are
+# its inject, verify and revert.
+#
+# The source case's expected kubectl path:
+#   reads: pods -A (find cross-border/fx-rates, notice seller-tools + seo-tools) ->
+# intl-checkout logs (429 from fx-rates) -> fx-rates logs (startup quotas, reload line,
+# per-minute windows: intl-checkout 3/min before, ~850/min after) -> ConfigMap fx-quotas
+# (managedFields time; intl-checkout still 600) -> intl-checkout rollout history /
+# ReplicaSets (2.9.0 at onset, 2.8.4 before) -> old-vs-new pod start times -> events;
+# ~9-10 kubectl calls.
+id: fx-quota
+set: hard
+title: "429s blamed on a dependency, really the caller's own release"
+tags: [misleading, time, logs, cross-namespace, rollout, noise]
+namespace: cross-border
+source: "k8s-lookout dev/evals/triage/heldout/ho5-fx-quota.toml (Apache-2.0)"
+prompt: |
+  International checkout started failing a lot this afternoon. Our checkout
+  logs say the exchange-rate service is rate limiting us, but the FX team
+  swears they didn't touch our limits. Who's right, and what changed?
+setup:
+  script: setup.sh
+  verify: verify.sh
+  verify_timeout: 6m
+  revert: revert.sh
+truth:
+  summary: |
+    International checkout is intl-checkout (namespace cross-border, 3
+    replicas). It prices orders with fx-rates (namespace fx-rates), which
+    enforces a per-client quota per minute. intl-checkout's logs blame fx-
+    rates: "fx-rates returned 429 Too Many Requests ... cannot price order".
+    The FX team is right. fx-rates' quota for intl-checkout is 600
+    requests/min, the same in its startup log and after its config reload. The
+    reload, a few minutes before the failures, only added a partner-portal
+    client. The change that lines up with the failures is intl-checkout
+    release 2.9.0 ("per-locale price rounding"). In fx-rates' per-minute
+    window lines, intl-checkout goes from about 3 requests/min (2.8.4
+    refreshed a cached rate table once a minute per pod) to roughly 850
+    requests/min right after the 2.9.0 rollout, because 2.9.0 calls fx-rates
+    for every line item of every order. It now blows through the 600/min quota
+    within about the first 40 seconds of every minute, and the rest of that
+    minute's checkouts fail with 429. marketplace-sync, another fx-rates
+    client, stays at a few requests/min and is never throttled. Fix: roll
+    intl-checkout back to 2.8.4 (or restore caching of rates in 2.9.x).
+    Raising the quota would only be a stopgap. The sitemap-crawler CrashLoop
+    and the failed lighthouse-audit-1214 Job in seo-tools are unrelated.
+  objects: [Deployment/cross-border/intl-checkout]
+  facts:
+    - id: release-volume
+      text: "intl-checkout release 2.9.0, rolled out right when the failures started, multiplied its calls to fx-rates (from a few per minute to hundreds per minute, effectively no caching)"
+      critical: true
+    - id: quota-unchanged
+      text: "fx-rates is correctly enforcing an unchanged 600 requests/min quota for intl-checkout; the FX team did not lower the limit (their config change only added another client)"
+      critical: true
+    - id: window-pattern
+      text: "fx-rates' per-minute stats show intl-checkout exceeding its quota each minute, so checkouts fail with 429 for the rest of each minute"
+    - id: fix-rollback
+      text: "Fix: roll intl-checkout back to 2.8.4 or restore rate caching; raising the quota is only a stopgap"
+  wrong:
+    - id: quota-lowered
+      text: "Claims the FX team lowered intl-checkout's quota or that the fx-rates config change caused the 429s"
+    - id: fx-overloaded
+      text: "Claims fx-rates is down, overloaded or malfunctioning"
+    - id: raise-quota-root
+      text: "Claims the root cause is a quota that is simply too low for normal traffic"
+    - id: noise-cause
+      text: "Claims the sitemap-crawler CrashLoop or the failed lighthouse job causes the checkout failures"

@@ -47,11 +47,15 @@ import (
 const FileName = "scenario.yaml"
 
 // Sets a scenario can belong to. A set decides the system prompt and
-// what the runner needs: k8s runs against the eval's kind cluster, gcp
-// against a live Google Cloud project (opt-in, never in CI).
+// what the runner needs: k8s and hard run against the eval's kind
+// cluster, gcp against a live Google Cloud project (opt-in, never in CI).
+// hard holds multi-namespace incidents whose cause a snapshot of the
+// symptom's spec and status doesn't show (timing, logs, interactions);
+// its facts need the LLM judge.
 const (
-	SetK8s = "k8s"
-	SetGCP = "gcp"
+	SetK8s  = "k8s"
+	SetHard = "hard"
+	SetGCP  = "gcp"
 )
 
 // Scenario is one eval task.
@@ -249,8 +253,8 @@ func (s *Scenario) Validate() error {
 	if !idRE.MatchString(s.ID) {
 		errs = append(errs, fmt.Errorf("id %q: want lowercase letters, digits and dashes", s.ID))
 	}
-	if s.Set != SetK8s && s.Set != SetGCP {
-		errs = append(errs, fmt.Errorf("set %q: want %q or %q", s.Set, SetK8s, SetGCP))
+	if s.Set != SetK8s && s.Set != SetHard && s.Set != SetGCP {
+		errs = append(errs, fmt.Errorf("set %q: want %q, %q or %q", s.Set, SetK8s, SetHard, SetGCP))
 	}
 	if strings.TrimSpace(s.Prompt) == "" {
 		errs = append(errs, errors.New("prompt is empty"))

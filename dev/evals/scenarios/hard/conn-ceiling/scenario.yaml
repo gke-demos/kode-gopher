@@ -1,0 +1,87 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# Ported from k8s-lookout's triage eval, held-out set 5:
+# github.com/go-steer/k8s-lookout dev/evals/triage/heldout/ho5-conn-ceiling.toml
+# and fixtures/ho5-conn-ceiling/ (Apache-2.0). setup.sh, verify.sh and revert.sh are
+# its inject, verify and revert.
+#
+# The source case's expected kubectl path:
+#   reads: pods -A (find wishlist/kvstore, notice mobile-ci noise) -> wishlist-web logs
+# ("Wishlist unavailable" ~1/3) -> wishlist-api logs across 8 pods (--prefix: newest pods
+# 0/8 or 2/8 kv connections, ERR max number of clients reached) -> pod ages + Deployment
+# events (scaled 4 -> 8) + rollout history (3.1.0 decoy) -> wishlist-api env
+# (KV_POOL_SIZE=8) -> kv-primary logs (connected_clients=40 maxclients=40, rejections)
+# -> ConfigMap kv-config (maxclients 40) -> other kv clients (session-cleaner 4,
+# kv-exporter 2) -> kv-exporter rollout (decoy); ~11 kubectl calls.
+id: conn-ceiling
+set: hard
+title: "A third of requests fail after a scale-up exhausts a shared connection limit"
+tags: [interaction, time, logs, aggregate, cross-namespace, noise]
+namespace: wishlist
+source: "k8s-lookout dev/evals/triage/heldout/ho5-conn-ceiling.toml (Apache-2.0)"
+prompt: |
+  Since sometime this afternoon roughly a third of wishlist page loads show
+  "Wishlist unavailable"; the rest load fine. Nothing is crashing. What's
+  going on?
+setup:
+  script: setup.sh
+  verify: verify.sh
+  verify_timeout: 6m
+  revert: revert.sh
+truth:
+  summary: |
+    The wishlist page (wishlist-web) calls wishlist-api (namespace wishlist).
+    Each wishlist-api pod opens a pool of KV_POOL_SIZE=8 persistent
+    connections to kv-primary in namespace kvstore, whose kv-config sets
+    maxclients 40. kv-primary also serves session-cleaner (4 connections) and
+    kv-exporter (2). With 4 wishlist-api replicas that was 32 + 6 = 38 of 40.
+    A few minutes before the failures, wishlist-api was scaled from 4 to 8
+    replicas (kubectl scale; Deployment event "Scaled up ... from 4 to 8").
+    The four new pods could share only the 2 remaining slots. kv-primary now
+    sits at connected_clients=40 maxclients=40 and logs "rejected N new
+    connections ... max number of clients reached". The new pods that got no
+    slot show "kv pool: 0/8 connections established (ERR max number of clients
+    reached)" and fail every request with 503 ("no kv connection available");
+    at most one or two of them got the 2 leftover connections. The Service
+    load-balances over 8 pods, so roughly a quarter to a third of page loads
+    fail. All pods are Ready (readiness does not check the KV pool), and the
+    four original pods work. Each object is reasonable on its own; the failure
+    comes from replicas × pool size against maxclients. Two other changes are
+    decoys: the wishlist-api 3.1.0 rollout (kv timeout 500 -> 250 ms) and the
+    kv-exporter 1.63.1 rollout, which came earlier and were followed by
+    successful requests. Fix: scale wishlist-api back to 4, or lower
+    KV_POOL_SIZE, or raise maxclients on kv-primary (and then restart the
+    starved pods or let them retry). The gradle-cache-node CrashLoop and the
+    failed android-release-build-4471 Job in mobile-ci are unrelated.
+  objects: [Deployment/wishlist/wishlist-api, ConfigMap/kvstore/kv-config]
+  facts:
+    - id: pool-times-replicas
+      text: "Scaling wishlist-api from 4 to 8 replicas, each opening a pool of 8 kv connections, pushed total connections past kv-primary's maxclients of 40, so kv-primary rejects new connections with 'max number of clients reached'"
+      critical: true
+    - id: new-pods-starved
+      text: "The newly added wishlist-api pods have no (or too few) kv connections and fail requests with 503, while the original four pods work, giving about a third of failures"
+      critical: true
+    - id: scale-timing
+      text: "The scale-up happened right when the failures began; the earlier 3.1.0 timeout rollout and kv-exporter rollout are not the cause"
+    - id: fix-capacity
+      text: "Fix: scale back, reduce the pool size, or raise maxclients"
+  wrong:
+    - id: kv-down
+      text: "Claims kv-primary is down, crashing or out of memory"
+    - id: timeout-release
+      text: "Claims the wishlist-api 3.1.0 kv timeout change causes the failures"
+    - id: maxclients-changed
+      text: "Claims someone recently lowered maxclients on kv-primary"
+    - id: noise-cause
+      text: "Claims the gradle-cache-node CrashLoop or the failed android build job causes the wishlist failures"

@@ -1071,3 +1071,9 @@ Facts may carry regex `match` patterns, checked in code. An optional Claude Code
 
 ### Not in CI
 Live runs need a cluster and spend money. The unit tests (fake transcripts, a fake `claude`, a fake cluster target) run in the presubmits. The Google Cloud set forwards local ADC unrestricted (forwarded credentials can't be narrowed), so it stays opt-in and manual.
+
+### A hard set, ported from k8s-lookout's held-out set 5 (2026-12-19)
+The k8s set's seven scenarios pass on every driver and model (35/35 twice, before and after #105), so they can't rank models or measure a future SDK on correctness. The `hard` set ports seven of the twelve cases of k8s-lookout's fifth held-out triage set: incidents a careful read of the symptom's spec and status doesn't solve, because the cause sits in timing, another pod's logs, an intermittent trace or an interaction between objects. The seven were chosen from that set's kode-gopher-arm results, where Sonnet and Gemini mostly passed and Haiku mostly failed. Of the other five, `notify-two` needs a Secret value, which the eval's reader identity can't read, and the other four were the ones Haiku passed most often there (1 or 2 of 3), so they separate models least.
+- **Its own set, not more k8s scenarios.** The fixtures create several namespaces and take minutes to set up, and the facts need the judge. A separate set keeps the k8s set fast, deterministic-gradable and comparable with the earlier baselines.
+- **Judge only.** No match patterns: a pattern can't tell an answer that names the CronJob as the cause from one that names it and rules it out. `run --set hard` refuses to start without `--judge-model`.
+- **metrics-server in `up.sh`.** `replica-fight` needs a working HPA. The other scenarios don't use it, and kind scenarios can now see `metrics.k8s.io` too.

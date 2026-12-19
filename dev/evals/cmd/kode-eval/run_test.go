@@ -57,3 +57,12 @@ func TestRunRefusesUsedOut(t *testing.T) {
 		}
 	}
 }
+
+func TestRunHardNeedsJudge(t *testing.T) {
+	if _, err := parseRunFlags([]string{"--set", "hard"}); err == nil || !strings.Contains(err.Error(), "--judge-model") {
+		t.Errorf("parseRunFlags(--set hard) = %v, want a --judge-model error", err)
+	}
+	if _, err := parseRunFlags([]string{"--set", "hard", "--judge-model", "j"}); err != nil {
+		t.Errorf("with a judge: %v", err)
+	}
+}

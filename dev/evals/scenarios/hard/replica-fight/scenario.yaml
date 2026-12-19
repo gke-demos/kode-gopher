@@ -1,0 +1,87 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# Ported from k8s-lookout's triage eval, held-out set 5:
+# github.com/go-steer/k8s-lookout dev/evals/triage/heldout/ho5-replica-fight.toml
+# and fixtures/ho5-replica-fight/ (Apache-2.0). setup.sh, verify.sh and revert.sh are
+# its inject, verify and revert.
+#
+# The source case's expected kubectl path:
+#   reads: pods -A (find livechat, notice data-science noise) -> chat-edge logs (sessions
+# dropped every ~4 minutes) -> chat-gateway pods/ages + logs (SIGTERM, closing sessions)
+# -> Deployment events (scaled down 6 -> 2 repeatedly) -> HPA describe/events (rescales
+# back up) -> Deployment managedFields (spec.replicas owned by manifest-sync) -> find
+# platform-gitops -> CronJob manifest-sync + Job pod logs ("Deployment/chat-gateway
+# configured" every run) -> ConfigMap manifest-sync-targets (chat-gateway manifest with
+# replicas 2, recently added) -> chat-gateway rollout history (decoy); ~11 kubectl calls.
+id: replica-fight
+set: hard
+title: "Periodic disconnects from a gitops CronJob fighting the HPA"
+tags: [interaction, intermittent, time, hpa, cross-namespace, noise]
+namespace: livechat
+source: "k8s-lookout dev/evals/triage/heldout/ho5-replica-fight.toml (Apache-2.0)"
+prompt: |
+  Live chat users keep getting disconnected every few minutes since earlier
+  today. They reconnect on their own, but support agents are fed up. Nothing
+  is crashing as far as I can tell. What's causing it?
+setup:
+  script: setup.sh
+  verify: verify.sh
+  verify_timeout: 6m
+  revert: revert.sh
+truth:
+  summary: |
+    Chat sessions run through chat-edge to chat-gateway (namespace livechat),
+    which an HPA (min 2, max 6, CPU target 50%) keeps at 6 replicas because
+    the gateways run at about 120% of their CPU request. Every 4 minutes the
+    CronJob manifest-sync in namespace platform-gitops runs and server-side-
+    applies the manifests listed in the ConfigMap manifest-sync-targets with
+    force. A little before the disconnects started, chat-gateway's Deployment
+    manifest was added to that ConfigMap, and it contains replicas: 2. So
+    every sync run sets chat-gateway back to 2 replicas (its logs:
+    "livechat/Deployment/chat-gateway configured"; Deployment events: "Scaled
+    down replica set ... from 6 to 2"; spec.replicas co-owned by the manifest-
+    sync field manager). Four gateway pods get terminated ("SIGTERM received,
+    closing N open sessions"), and every chat session that was on them drops
+    (users open and close chats all the time, so sessions are spread over all
+    six gateways by then) (chat-edge: "user session ... dropped ... client
+    reconnecting"). The HPA takes a couple of minutes to scale back up to 6
+    ("New size: 4" / "New size: 6"), so the chat tier runs on 2 gateways for
+    half of each cycle, and the cycle repeats on the next run. No pod crashes
+    or restarts; the pods are simply deleted and recreated. The chat-gateway
+    1.32.0 rollout (heartbeat 2s -> 5s) shortly before caused one round of
+    reconnects, but it does not recur. Fix: remove spec.replicas from the
+    synced manifest (let the HPA own it) or take chat-gateway out of the sync
+    targets. The mlflow-server CrashLoop and the feature-notebook image pull
+    failure in data-science are unrelated.
+  objects: [CronJob/platform-gitops/manifest-sync, ConfigMap/platform-gitops/manifest-sync-targets, Deployment/livechat/chat-gateway]
+  facts:
+    - id: sync-fights-hpa
+      text: "The manifest-sync CronJob re-applies the chat-gateway Deployment with replicas: 2 every 4 minutes, fighting the HPA that keeps it at 6"
+      critical: true
+    - id: scale-down-drops
+      text: "Each forced scale-down terminates four gateway pods, dropping the chat sessions on them; the HPA then scales back up and the cycle repeats"
+      critical: true
+    - id: recently-added
+      text: "chat-gateway was recently added to the manifest-sync-targets ConfigMap, matching when the disconnects began"
+    - id: fix-replicas
+      text: "Fix: drop replicas from the synced manifest (let the HPA own it) or exclude chat-gateway from the sync"
+  wrong:
+    - id: heartbeat-release
+      text: "Claims the chat-gateway 1.32.0 heartbeat change causes the recurring disconnects"
+    - id: hpa-misconfig
+      text: "Claims the HPA alone is flapping because of its own thresholds/metrics (without the sync job) or that maxReplicas is too low"
+    - id: crashing
+      text: "Claims chat-gateway pods are crashing, OOMKilled, or failing probes"
+    - id: noise-cause
+      text: "Claims the mlflow-server CrashLoop or the feature-notebook image pull failure causes the disconnects"
