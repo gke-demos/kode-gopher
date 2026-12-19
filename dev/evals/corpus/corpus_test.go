@@ -18,6 +18,7 @@ package corpus
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -334,5 +335,47 @@ func TestJoinCaptureSkipsRejected(t *testing.T) {
 	}
 	if got := classifyToolError("provide either `code` (single-file) or `files` (multi-file), not both"); got != "invalid_input" {
 		t.Errorf("classifyToolError = %q", got)
+	}
+}
+
+// TestJoinCaptureRejectedThenRetry is the sequence end to end, from the
+// tap records: code plus files (rejected before capture), then the same
+// code alone (captured). The retry must get the record, and the rejected
+// call keep its own classification.
+func TestJoinCaptureRejectedThenRetry(t *testing.T) {
+	both, _ := json.Marshal(mcp.ExecuteGoCodeArgs{Code: snippet, Files: map[string]string{"util.go": "package main\n"}})
+	alone, _ := json.Marshal(mcp.ExecuteGoCodeArgs{Code: snippet})
+	rejected := json.RawMessage(`{"content":[{"type":"text","text":"provide either ` + "`code`" + ` (single-file) or ` + "`files`" + ` (multi-file), not both"}],"isError":true}`)
+	calls := []Call{
+		FromTap(tap.Record{Seq: 1, Tool: ExecTool, Arguments: both, Result: rejected}),
+		FromTap(tap.Record{Seq: 2, Tool: ExecTool, Arguments: alone, Result: execResult(t, mcp.ExecuteGoCodeOutput{Phase: "run"}, false)}),
+	}
+	recs := []mcp.CaptureRecord{{Status: "ok", Stage: "done", Files: map[string]string{"main.go": snippet}}}
+	if n := JoinCapture(calls, recs); n != 1 {
+		t.Errorf("matched %d, want 1", n)
+	}
+	if calls[0].CaptureStatus != "" || calls[0].ErrorKind != "tool:invalid_input" || calls[1].CaptureStatus != "ok" {
+		t.Errorf("joined = %+v / %+v", calls[0], calls[1])
+	}
+}
+
+// TestJoinCaptureTruncated: the capture stores a file over 64 KiB cut at
+// a rune boundary with a marker, so its hash differs from the call's; the
+// join must still match it, and the call keep its full source.
+func TestJoinCaptureTruncated(t *testing.T) {
+	// A 2-byte rune (é) straddles the limit, so the cut backs up to its start.
+	big := "package main\n// " + strings.Repeat("x", maxCapturedFileBytes-17) + "é€" + strings.Repeat("y", 100)
+	args, _ := json.Marshal(mcp.ExecuteGoCodeArgs{Code: big})
+	c := FromTap(tap.Record{Seq: 1, Tool: ExecTool, Arguments: args, Result: execResult(t, mcp.ExecuteGoCodeOutput{Phase: "run"}, false)})
+	// As internal/mcp's truncateCapturedString writes it.
+	cut := maxCapturedFileBytes - 1
+	stored := big[:cut] + fmt.Sprintf("\n... [truncated %d bytes]", len(big)-cut)
+	calls := []Call{c}
+	recs := []mcp.CaptureRecord{{Status: "ok", Stage: "done", Files: map[string]string{"main.go": stored}}}
+	if n := JoinCapture(calls, recs); n != 1 || calls[0].CaptureStatus != "ok" {
+		t.Errorf("matched %d: %+v", n, calls[0].CaptureStatus)
+	}
+	if calls[0].Files["main.go"] != big {
+		t.Error("the call lost its full source")
 	}
 }

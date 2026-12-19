@@ -18,10 +18,12 @@ package corpus
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gke-demos/kode-gopher/internal/mcp"
 )
@@ -70,7 +72,9 @@ func ReadCaptureDir(dir string) ([]mcp.CaptureRecord, error) {
 // unmatched call with the same source; calls must be in Seq order. Calls
 // the server rejected as invalid input never reach the capture, so they
 // don't take part (a rejected call would otherwise take its retry's
-// record). It returns how many calls matched.
+// record). Sources are compared as the capture stores them (see
+// capturedForm), so a file over the capture's size limit still matches.
+// It returns how many calls matched.
 func JoinCapture(calls []Call, recs []mcp.CaptureRecord) int {
 	used := make([]bool, len(recs))
 	matched := 0
@@ -79,8 +83,12 @@ func JoinCapture(calls []Call, recs []mcp.CaptureRecord) int {
 		if c.Tool != ExecTool || c.CodeSHA256 == "" || c.ErrorKind == "tool:invalid_input" {
 			continue
 		}
+		key := c.CodeSHA256
+		if c.Files != nil {
+			key = hashFiles(capturedForm(c.Files))
+		}
 		for j, rec := range recs {
-			if used[j] || hashFiles(rec.Files) != c.CodeSHA256 {
+			if used[j] || hashFiles(rec.Files) != key {
 				continue
 			}
 			used[j] = true
@@ -96,4 +104,31 @@ func JoinCapture(calls []Call, recs []mcp.CaptureRecord) int {
 		}
 	}
 	return matched
+}
+
+// maxCapturedFileBytes is kode-gopher's per-file capture limit
+// (internal/mcp/capture.go).
+const maxCapturedFileBytes = 64 * 1024
+
+// capturedForm returns files as kode-gopher's capture stores them
+// (internal/mcp sanitizeCapturedFiles): paths under .kode-gopher dropped,
+// each file cut to maxCapturedFileBytes at a rune boundary with a
+// truncation marker. The call keeps its full source in Files.
+func capturedForm(files map[string]string) map[string]string {
+	out := make(map[string]string, len(files))
+	for k, v := range files {
+		clean := filepath.ToSlash(filepath.Clean(k))
+		if clean == ".kode-gopher" || strings.HasPrefix(clean, ".kode-gopher/") {
+			continue
+		}
+		if len(v) > maxCapturedFileBytes {
+			cut := maxCapturedFileBytes
+			for cut > 0 && !utf8.RuneStart(v[cut]) {
+				cut--
+			}
+			v = v[:cut] + fmt.Sprintf("\n... [truncated %d bytes]", len(v)-cut)
+		}
+		out[k] = v
+	}
+	return out
 }
