@@ -173,13 +173,13 @@ Use ` + "`lookup_package_docs`" + ` to check a function signature, method set or
 
 **Single-file** (` + "`code`" + ` arg): pass Go source as a string. Choose one of:
 
-1. **Snippet mode (recommended)**. Any package name other than ` + "`main`" + `. Declare exactly:
+1. **Snippet mode (recommended)**. Any package name (` + "`main`" + ` too, as long as no file declares ` + "`func main`" + `). Declare exactly:
    ` + "```go" + `
    func run(ctx context.Context) (any, error)
    ` + "```" + `
    Your return value is JSON-marshaled into ` + "`result.value`" + `. Errors and panics land as ` + "`result.kind=error`" + ` / ` + "`result.kind=panic`" + `. The wrapper provides ` + "`func main()`" + ` — don't write one.
 
-2. **Full program mode**. ` + "`package main`" + ` with ` + "`func main()`" + `. Your code owns stdout/stderr. If you want a structured result, write JSON to ` + "`/app/.kode-gopher/result.json`" + ` before exiting.
+2. **Full program mode**. ` + "`package main`" + ` with ` + "`func main()`" + `. Your code owns stdout/stderr. If you want a structured result, write JSON to ` + "`/app/.kode-gopher/result.json`" + ` before exiting: any JSON value becomes ` + "`result.value`" + `, or write ` + "`{\"kind\": \"error\", \"message\": ...}`" + ` to report a failure. An object whose only keys are ` + "`kind`" + `, ` + "`value`" + `, ` + "`message`" + `, ` + "`stack`" + ` or ` + "`type`" + ` is read as that envelope, so to return such an object as data, wrap it: ` + "`{\"kind\": \"ok\", \"value\": <object>}`" + `.
 
 **Multi-file** (` + "`files`" + ` arg): pass a ` + "`map[string]string`" + ` keyed by path. Root files (no ` + "`/`" + `) form the entry-point package. Subdirectory files are separate helper packages. The synthesized module name is ` + "`kode_gopher_user`" + `, so a helper at ` + "`helper/util.go`" + ` is imported as ` + "`kode_gopher_user/helper`" + `.
 
@@ -206,6 +206,8 @@ The sandbox has no Kubernetes service-account token, so ` + "`rest.InClusterConf
 ## Failure surfaces and image attachments
 
 The tool returns ` + "`phase`" + ` (build/run), ` + "`exit_code`" + `, ` + "`stdout`" + `, ` + "`stderr`" + `, and ` + "`result`" + ` (kind + value/message/stack). ` + "`IsError`" + ` is true when either the program crashed or ` + "`result.kind != \"ok\"`" + `.
+
+kode-gopher repairs two mechanical mistakes in root files (keys without a ` + "`/`" + `) itself and lists each change in ` + "`warnings`" + `: a root file with no package clause gets one when the package is unambiguous, and a build whose every compiler error is in a root file and is either an unused import or a missing well-known package used as ` + "`name.X`" + ` (` + "`fmt`" + `, ` + "`strings`" + `, ` + "`corev1`" + `, ` + "`metav1`" + ` and the like) gets them fixed and is built again: an unused import becomes a blank import (` + "`_ \"os\"`" + `), and the missing one is added. Any other error, or any error in a helper package, leaves the code as you sent it. Line numbers in later errors still match your source. Fix the imports in your own code too.
 
 To return rendered charts or downloaded images without base64-bloating JSON, create ` + "`/app/.kode-gopher/attachments/`" + ` and write regular PNG, JPEG, or WebP files there (up to 8 images and 2 MiB total); ` + "`execute_go_code`" + ` surfaces them as native MCP ` + "`ImageContent`" + ` blocks alongside ` + "`attachments`" + ` metadata.
 `
@@ -247,7 +249,7 @@ The snippet's go.mod is inherited from the prewarm lockfile so builds cache-hit 
 
 Two input modes. Provide EXACTLY ONE:
 
-1) SINGLE-FILE via 'code': a Go source blob. Either a snippet declaring 'func run(ctx context.Context) (any, error)' in any package other than 'main' (the wrapper provides func main(); your return value becomes result.value), OR a complete 'package main' program (you own stdout/stderr; write /app/.kode-gopher/result.json for structured output).
+1) SINGLE-FILE via 'code': a Go source blob. Either a snippet declaring 'func run(ctx context.Context) (any, error)' in any package ('main' too, as long as you don't write func main; the wrapper provides func main(); your return value becomes result.value), OR a complete 'package main' program with func main (you own stdout/stderr; write JSON to /app/.kode-gopher/result.json for structured output: it becomes result.value).
 
 2) MULTI-FILE via 'files': map of path -> source. Root files (no '/' in key) share the entry-point package; subdirectory files are separate helper packages. The synthesized module name is 'kode_gopher_user' — a helper at 'helper/util.go' is imported as 'kode_gopher_user/helper'. If you include a 'go.mod' file the executor uses YOUR version pins instead of the prewarm lockfile; you take on any resulting recompile cost.
 
@@ -256,6 +258,8 @@ Session scratch: before each call, /app is wiped EXCEPT /app/persist ('persist/'
 Google Cloud calls authenticate automatically with Application Default Credentials, so cloud.google.com/go/* clients need no credential options. The identity depends on the deployment (the local developer, the signed-in user, the server's Workload Identity, or a service account); call gcp_auth_status to see it and its project. GOOGLE_CLOUD_PROJECT may be set; if it's empty, use gcp_auth_status's project_id.
 
 Structured results are capped at 256 KiB (larger payloads are dropped with a warning). Filter, aggregate, and project API responses inside run(ctx) into small structs or slices rather than returning raw *pb structs or full Kubernetes objects (such as corev1.PodList with metadata.managedFields) verbatim; sdk/gkeutil provides DialClientset, ScrubPodList/ScrubObject, and ClusterLogs for GKE clusters and logs.
+
+If every compiler error is in a root file and is an unused import or a missing well-known package qualifier (fmt, strings, corev1, metav1, ...), kode-gopher blanks the unused ones (_ "path") or adds the missing ones, builds again, and lists each change in warnings; line numbers stay the same. Errors in helper packages you fix yourself.
 
 Image attachments: write PNG, JPEG, or WebP files under /app/.kode-gopher/attachments/ (up to 8 regular files, 2 MiB total) to return them as native MCP ImageContent blocks instead of base64-encoding images in JSON.` + "`" + `
 `

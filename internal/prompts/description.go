@@ -32,7 +32,7 @@ The snippet's go.mod is inherited from the prewarm lockfile so builds cache-hit 
 
 Two input modes. Provide EXACTLY ONE:
 
-1) SINGLE-FILE via 'code': a Go source blob. Either a snippet declaring 'func run(ctx context.Context) (any, error)' in any package other than 'main' (the wrapper provides func main(); your return value becomes result.value), OR a complete 'package main' program (you own stdout/stderr; write /app/.kode-gopher/result.json for structured output).
+1) SINGLE-FILE via 'code': a Go source blob. Either a snippet declaring 'func run(ctx context.Context) (any, error)' in any package ('main' too, as long as you don't write func main; the wrapper provides func main(); your return value becomes result.value), OR a complete 'package main' program with func main (you own stdout/stderr; write JSON to /app/.kode-gopher/result.json for structured output: it becomes result.value).
 
 2) MULTI-FILE via 'files': map of path -> source. Root files (no '/' in key) share the entry-point package; subdirectory files are separate helper packages. The synthesized module name is 'kode_gopher_user' — a helper at 'helper/util.go' is imported as 'kode_gopher_user/helper'. If you include a 'go.mod' file the executor uses YOUR version pins instead of the prewarm lockfile; you take on any resulting recompile cost.
 
@@ -41,5 +41,7 @@ Session scratch: before each call, /app is wiped EXCEPT /app/persist ('persist/'
 Google Cloud calls authenticate automatically with Application Default Credentials, so cloud.google.com/go/* clients need no credential options. The identity depends on the deployment (the local developer, the signed-in user, the server's Workload Identity, or a service account); call gcp_auth_status to see it and its project. GOOGLE_CLOUD_PROJECT may be set; if it's empty, use gcp_auth_status's project_id.
 
 Structured results are capped at 256 KiB (larger payloads are dropped with a warning). Filter, aggregate, and project API responses inside run(ctx) into small structs or slices rather than returning raw *pb structs or full Kubernetes objects (such as corev1.PodList with metadata.managedFields) verbatim; sdk/gkeutil provides DialClientset, ScrubPodList/ScrubObject, and ClusterLogs for GKE clusters and logs.
+
+If every compiler error is in a root file and is an unused import or a missing well-known package qualifier (fmt, strings, corev1, metav1, ...), kode-gopher blanks the unused ones (_ "path") or adds the missing ones, builds again, and lists each change in warnings; line numbers stay the same. Errors in helper packages you fix yourself.
 
 Image attachments: write PNG, JPEG, or WebP files under /app/.kode-gopher/attachments/ (up to 8 regular files, 2 MiB total) to return them as native MCP ImageContent blocks instead of base64-encoding images in JSON.`

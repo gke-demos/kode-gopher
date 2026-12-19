@@ -277,3 +277,41 @@ func readCaptures(t *testing.T, dir string) []CaptureRecord {
 	}
 	return out
 }
+
+// A snippet missing its package clause runs with the clause added; the
+// normalize note reaches warnings, the output is marked repaired, and
+// failures-mode capture records the call (status=repaired) with the
+// source as the model sent it.
+func TestExecuteGoCodeReportsNormalizeFixes(t *testing.T) {
+	capDir := t.TempDir()
+	srv := New(Config{
+		CaptureDir:      capDir,
+		CaptureMode:     CaptureModeFailures,
+		CaptureMaxFiles: 10,
+		Credentials:     fakeCredSource{},
+	})
+	var shipped string
+	srv.testRun = func(_ context.Context, req executor.Request) (*executor.Outcome, error) {
+		shipped = string(req.Files["main.go"])
+		return &executor.Outcome{
+			Phase:    executor.PhaseRun,
+			Warnings: []string{"executor warning"},
+			Result:   &executor.Result{Kind: "ok", Value: json.RawMessage(`1`)},
+		}, nil
+	}
+	src := "import \"context\"\n\nfunc run(ctx context.Context) (any, error) { return 1, nil }\n"
+	res, out, err := srv.handleExecuteGoCode(context.Background(), nil, ExecuteGoCodeArgs{Code: src})
+	if err != nil || res.IsError {
+		t.Fatalf("err=%v isError=%v", err, res.IsError)
+	}
+	if !strings.HasPrefix(shipped, "package main; import") {
+		t.Errorf("shipped main.go = %q, want the package clause added", shipped)
+	}
+	if out.Mode != "wrapped" || !out.Repaired || len(out.Warnings) != 2 || !strings.Contains(out.Warnings[0], "no package clause") || out.Warnings[1] != "executor warning" {
+		t.Errorf("output mode=%s repaired=%v warnings=%q", out.Mode, out.Repaired, out.Warnings)
+	}
+	caps := readCaptures(t, capDir)
+	if len(caps) != 1 || caps[0].Status != "repaired" || !caps[0].Repaired || caps[0].Files["main.go"] != src {
+		t.Fatalf("captures = %+v, want one repaired record with the original source", caps)
+	}
+}

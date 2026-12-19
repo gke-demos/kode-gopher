@@ -25,13 +25,18 @@ limitations under the License.
 //     structured result). Exactly one root file must declare
 //     `func main`.
 //
-//   - Wrapped: the root package is anything BUT `main`, and exactly
-//     one root file declares
-//     `func run(ctx context.Context) (any, error)`. We rewrite ALL
-//     root files' package declarations to `main` (Go requires all
-//     files in a directory to share a package name — rewriting only
-//     the run-file would produce a "found packages main and X" build
-//     error) and add the wrapper file that supplies func main().
+//   - Wrapped: exactly one root file declares
+//     `func run(ctx context.Context) (any, error)`, and either the
+//     root package is anything BUT `main`, or it is `main` and no root
+//     file declares `func main`. We rewrite ALL root files' package
+//     declarations to `main` (Go requires all files in a directory to
+//     share a package name — rewriting only the run-file would produce
+//     a "found packages main and X" build error) and add the wrapper
+//     file that supplies func main().
+//
+// A root file with no package clause at all gets one, when its first
+// declaration makes that unambiguous (see addMissingPackageClauses);
+// Result.Fixes says so.
 //
 // Multi-file: callers pass a map keyed by relative path. Keys without
 // a slash are "root" (the entry-point package); keys with a slash are
@@ -46,7 +51,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/parser"
-	"go/printer"
+	"go/scanner"
 	"go/token"
 	"path"
 	"sort"
@@ -82,6 +87,11 @@ func (m Mode) String() string {
 type Result struct {
 	Mode  Mode
 	Files map[string][]byte
+	// Fixes describes each change Normalize made to the caller's
+	// source (today: a package clause it added), for the caller to
+	// pass on to the model as warnings. Empty when the source shipped
+	// as written, apart from wrapped mode's package rename.
+	Fixes []string
 }
 
 // Options modifies what Normalize emits. The zero value is the
@@ -106,13 +116,17 @@ const extraImportsFilename = "kg_extra_imports.go"
 // the root, and produces the sandbox file set.
 //
 // Root-file rules:
+//   - A root file missing its package clause gets one first, if that's
+//     unambiguous (addMissingPackageClauses).
 //   - All root files must declare the same package name.
-//   - Verbatim mode (root package "main"): exactly one root file
-//     declares `func main`. Root files pass through unchanged.
-//   - Wrapped mode (root package other than "main"): exactly one root
-//     file declares `func run(ctx context.Context) (any, error)`. All
-//     root files' package decls are rewritten to `main`, and the
-//     wrapper file is added at the root.
+//   - Verbatim mode (root package "main", a root file declares
+//     `func main`): exactly one root file declares `func main`. Root
+//     files pass through unchanged.
+//   - Wrapped mode (root package other than "main", or "main" with no
+//     `func main`): exactly one root file declares
+//     `func run(ctx context.Context) (any, error)`, with one parameter
+//     and two results. Package decls other than `main` are rewritten
+//     to `main`, and the wrapper file is added at the root.
 //
 // Subdirectory files (keys containing "/") pass through unchanged
 // regardless of mode.
@@ -132,36 +146,16 @@ func Normalize(files map[string][]byte, opts Options) (*Result, error) {
 	if len(root) == 0 {
 		return nil, fmt.Errorf("no root files (all keys contain '/'); at least one entry-point file must live at the root")
 	}
+	root, fixes := addMissingPackageClauses(root)
 
-	// Parse root files, collect their package names + function decls.
 	fset := token.NewFileSet()
-	type parsed struct {
-		name string
-		src  []byte
-		ast  *ast.File
+	parsedRoot, err := parseRoot(fset, root)
+	if err != nil {
+		return nil, err
 	}
-	parsedRoot := make([]parsed, 0, len(root))
-	for _, name := range sortedKeys(root) {
-		src := root[name]
-		f, err := parser.ParseFile(fset, name, src, parser.ParseComments)
-		if err != nil {
-			return nil, fmt.Errorf("parse %s: %w", name, err)
-		}
-		parsedRoot = append(parsedRoot, parsed{name: name, src: src, ast: f})
-	}
-
-	// All root files must share the same package name (Go language
-	// rule). If they don't, the sandbox `go build` would fail with
-	// "found packages main and X"; catch it here with a legible message
-	// instead.
-	pkg := parsedRoot[0].ast.Name.Name
-	for _, p := range parsedRoot[1:] {
-		if p.ast.Name.Name != pkg {
-			return nil, fmt.Errorf(
-				"root files must share a package name, but %s is `package %s` and %s is `package %s`",
-				parsedRoot[0].name, pkg, p.name, p.ast.Name.Name,
-			)
-		}
+	pkg, err := sharedPackage(parsedRoot)
+	if err != nil {
+		return nil, err
 	}
 
 	out := map[string][]byte{}
@@ -170,48 +164,39 @@ func Normalize(files map[string][]byte, opts Options) (*Result, error) {
 		out[k] = v
 	}
 
+	mains := countFunc(parsedRoot, "main")
 	var mode Mode
-	if pkg == "main" {
+	switch {
+	case pkg == "main" && mains > 0:
 		mode = ModeVerbatim
-		mainCount := 0
-		for _, p := range parsedRoot {
-			if declaresFunc(p.ast, "main") {
-				mainCount++
-			}
-			// Verbatim: copy so caller mutations don't leak.
-			buf := make([]byte, len(p.src))
-			copy(buf, p.src)
-			out[p.name] = buf
+		if mains > 1 {
+			return nil, fmt.Errorf("verbatim mode (`package main`): %d root files declare `func main` (must be exactly one)", mains)
 		}
-		if mainCount == 0 {
-			return nil, fmt.Errorf("verbatim mode (`package main`): no root file declares `func main`")
+		copyVerbatim(parsedRoot, out)
+	case pkg == "main":
+		// `package main` with `func run` and no `func main`: the
+		// wrapper supplies main, as for any other snippet. The package
+		// is already main, so the files ship byte for byte.
+		if countFunc(parsedRoot, "run") == 0 {
+			return nil, fmt.Errorf("`package main` with neither `func main` nor `func run`: declare `func main` for a full program, or `func run(ctx context.Context) (any, error)` for a snippet that kode-gopher wraps")
 		}
-		if mainCount > 1 {
-			return nil, fmt.Errorf("verbatim mode (`package main`): %d root files declare `func main` (must be exactly one)", mainCount)
-		}
-	} else {
 		mode = ModeWrapped
-		runCount := 0
-		for _, p := range parsedRoot {
-			if declaresFunc(p.ast, "run") {
-				runCount++
-			}
+		if err := checkRun(parsedRoot, pkg); err != nil {
+			return nil, err
 		}
-		if runCount == 0 {
-			return nil, fmt.Errorf("wrapped mode (`package %s`): no root file declares `func run(ctx context.Context) (any, error)`", pkg)
-		}
-		if runCount > 1 {
-			return nil, fmt.Errorf("wrapped mode (`package %s`): %d root files declare `func run` (must be exactly one)", pkg, runCount)
+		copyVerbatim(parsedRoot, out)
+		out[wrapper.Filename] = wrapper.Source()
+	default:
+		mode = ModeWrapped
+		if err := checkRun(parsedRoot, pkg); err != nil {
+			return nil, err
 		}
 		// Rewrite ALL root files' package decl to main together, so
-		// Go's same-package rule holds after rewrite.
+		// Go's same-package rule holds after rewrite. Only the name's
+		// bytes change, so every line and column after it stays where
+		// the caller wrote it.
 		for _, p := range parsedRoot {
-			p.ast.Name.Name = "main"
-			var buf bytes.Buffer
-			if err := printer.Fprint(&buf, fset, p.ast); err != nil {
-				return nil, fmt.Errorf("format %s: %w", p.name, err)
-			}
-			out[p.name] = buf.Bytes()
+			out[p.name] = renamePackage(fset, p, "main")
 		}
 		out[wrapper.Filename] = wrapper.Source()
 	}
@@ -220,7 +205,138 @@ func Normalize(files map[string][]byte, opts Options) (*Result, error) {
 		out[extraImportsFilename] = renderExtraImports(opts.ExtraImports)
 	}
 
-	return &Result{Mode: mode, Files: out}, nil
+	return &Result{Mode: mode, Files: out, Fixes: fixes}, nil
+}
+
+// parsedFile is one parsed root file.
+type parsedFile struct {
+	name string
+	src  []byte
+	ast  *ast.File
+}
+
+// parseRoot parses the root files in name order, so error messages
+// don't depend on map iteration order.
+func parseRoot(fset *token.FileSet, root map[string][]byte) ([]parsedFile, error) {
+	parsed := make([]parsedFile, 0, len(root))
+	for _, name := range sortedKeys(root) {
+		src := root[name]
+		f, err := parser.ParseFile(fset, name, src, parser.ParseComments)
+		if err != nil {
+			return nil, fmt.Errorf("parse %s: %w", name, err)
+		}
+		parsed = append(parsed, parsedFile{name: name, src: src, ast: f})
+	}
+	return parsed, nil
+}
+
+// sharedPackage returns the root files' package name. All root files
+// must share it (Go language rule). If they don't, the sandbox
+// `go build` would fail with "found packages main and X"; catch it
+// here with a legible message instead.
+func sharedPackage(parsed []parsedFile) (string, error) {
+	pkg := parsed[0].ast.Name.Name
+	for _, p := range parsed[1:] {
+		if p.ast.Name.Name != pkg {
+			return "", fmt.Errorf(
+				"root files must share a package name, but %s is `package %s` and %s is `package %s`",
+				parsed[0].name, pkg, p.name, p.ast.Name.Name,
+			)
+		}
+	}
+	return pkg, nil
+}
+
+// copyVerbatim copies the root files into out unchanged. Copies, so
+// caller mutations don't leak.
+func copyVerbatim(parsed []parsedFile, out map[string][]byte) {
+	for _, p := range parsed {
+		buf := make([]byte, len(p.src))
+		copy(buf, p.src)
+		out[p.name] = buf
+	}
+}
+
+// renamePackage returns a copy of p's source with the package clause's
+// name replaced by name.
+func renamePackage(fset *token.FileSet, p parsedFile, name string) []byte {
+	tf := fset.File(p.ast.Pos())
+	start, end := tf.Offset(p.ast.Name.Pos()), tf.Offset(p.ast.Name.End())
+	buf := make([]byte, 0, len(p.src)-(end-start)+len(name))
+	buf = append(buf, p.src[:start]...)
+	buf = append(buf, name...)
+	return append(buf, p.src[end:]...)
+}
+
+// countFunc counts the root files that declare a free function name.
+func countFunc(parsed []parsedFile, name string) int {
+	n := 0
+	for _, p := range parsed {
+		if findFunc(p.ast, name) != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// checkRun enforces wrapped mode's entry point: exactly one root file
+// declares `func run`, with the one parameter and two results the
+// wrapper's `value, err := run(ctx)` needs. Only the counts are
+// checked: a count mismatch never compiles, and the error would
+// otherwise point into kg_wrapper.go, a file the caller never wrote.
+// Parameter and result types are left to the compiler, which accepts
+// more than the documented `(ctx context.Context) (any, error)` (a
+// concrete result type, for one).
+func checkRun(parsed []parsedFile, pkg string) error {
+	var fn *ast.FuncDecl
+	var file string
+	runs := 0
+	for _, p := range parsed {
+		if f := findFunc(p.ast, "run"); f != nil {
+			fn, file = f, p.name
+			runs++
+		}
+	}
+	switch {
+	case runs == 0:
+		return fmt.Errorf("wrapped mode (`package %s`): no root file declares `func run(ctx context.Context) (any, error)`", pkg)
+	case runs > 1:
+		return fmt.Errorf("wrapped mode (`package %s`): %d root files declare `func run` (must be exactly one)", pkg, runs)
+	}
+	params, results := fieldCount(fn.Type.Params), fieldCount(fn.Type.Results)
+	// `run(ctx)` also compiles against `func run(ctx, opts ...T)` and
+	// `func run(ctxs ...context.Context)`: a variadic last parameter
+	// may take no arguments.
+	fixed := params
+	if isVariadic(fn.Type.Params) {
+		fixed--
+	}
+	if (fixed != 1 && (fixed != 0 || params != 1)) || results != 2 {
+		return fmt.Errorf("%s: `func run` takes %d parameter(s) and returns %d result(s); kode-gopher's wrapper calls it as `func run(ctx context.Context) (any, error)`. Change its signature to that, or write your own `func main` for a full program", file, params, results)
+	}
+	return nil
+}
+
+// isVariadic reports whether a parameter list ends in `...T`.
+func isVariadic(fl *ast.FieldList) bool {
+	if fl == nil || len(fl.List) == 0 {
+		return false
+	}
+	_, ok := fl.List[len(fl.List)-1].Type.(*ast.Ellipsis)
+	return ok
+}
+
+// fieldCount counts the parameters or results in a field list:
+// `a, b int` is two.
+func fieldCount(fl *ast.FieldList) int {
+	if fl == nil {
+		return 0
+	}
+	n := 0
+	for _, f := range fl.List {
+		n += max(1, len(f.Names))
+	}
+	return n
 }
 
 // checkReservedPaths rejects user file keys that would collide with
@@ -286,22 +402,86 @@ func renderExtraImports(paths []string) []byte {
 	return b.Bytes()
 }
 
-// declaresFunc returns true if f has a top-level `func name(...)` (a
-// free function, not a method). Signature validation is deferred to
-// the sandbox `go build` — a mismatch there produces a clearer error
-// than anything we'd say here.
-func declaresFunc(f *ast.File, name string) bool {
+// findFunc returns f's top-level `func name(...)` (a free function,
+// not a method), or nil.
+func findFunc(f *ast.File, name string) *ast.FuncDecl {
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok {
+		if !ok || fn.Recv != nil {
 			continue
 		}
-		if fn.Recv != nil {
-			continue // method, not a free function
-		}
 		if fn.Name.Name == name {
-			return true
+			return fn
 		}
 	}
-	return false
+	return nil
+}
+
+// addMissingPackageClauses adds a package clause to each root file
+// that starts straight with a declaration (`import`, `func`, `type`,
+// `var` or `const`; comments may come first). It's unambiguous only
+// when the other root files agree on a package name: the clause uses
+// that name, or `main` when no root file has one. If they disagree,
+// files are left alone and sharedPackage reports the mismatch.
+//
+// The clause goes on the first declaration's own line
+// (`package main; import (...)`), so compiler line numbers still match
+// the caller's source.
+func addMissingPackageClauses(root map[string][]byte) (map[string][]byte, []string) {
+	var missing []string
+	names := map[string]bool{}
+	for _, name := range sortedKeys(root) {
+		tok, _ := firstToken(root[name])
+		switch tok {
+		case token.PACKAGE:
+			fset := token.NewFileSet()
+			if f, err := parser.ParseFile(fset, name, root[name], parser.PackageClauseOnly); err == nil {
+				names[f.Name.Name] = true
+			}
+		case token.IMPORT, token.FUNC, token.TYPE, token.VAR, token.CONST:
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) == 0 || len(names) > 1 {
+		return root, nil
+	}
+	pkg := "main"
+	for n := range names {
+		pkg = n
+	}
+	out := make(map[string][]byte, len(root))
+	for k, v := range root {
+		out[k] = v
+	}
+	fixes := make([]string, 0, len(missing))
+	for _, name := range missing {
+		src := root[name]
+		_, off := firstToken(src)
+		buf := make([]byte, 0, len(src)+len(pkg)+10)
+		buf = append(buf, src[:off]...)
+		buf = append(buf, "package "+pkg+"; "...)
+		buf = append(buf, src[off:]...)
+		out[name] = buf
+		fixes = append(fixes, fmt.Sprintf("%s had no package clause, so kode-gopher added `package %s` (on line %d, so line numbers are unchanged); start every Go file with one", name, pkg, lineOf(src, off)))
+	}
+	return out, fixes
+}
+
+// firstToken returns the first non-comment token in src and its byte
+// offset. Scan errors are ignored: the parser reports them later.
+func firstToken(src []byte) (token.Token, int) {
+	fset := token.NewFileSet()
+	file := fset.AddFile("", fset.Base(), len(src))
+	var s scanner.Scanner
+	s.Init(file, src, nil, 0)
+	pos, tok, _ := s.Scan()
+	if tok == token.EOF {
+		return tok, 0
+	}
+	return tok, file.Offset(pos)
+}
+
+// lineOf returns the 1-based line number of byte offset off in src.
+func lineOf(src []byte, off int) int {
+	return bytes.Count(src[:off], []byte("\n")) + 1
 }

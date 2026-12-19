@@ -39,7 +39,7 @@ The snippet's go.mod is inherited from the prewarm lockfile so builds cache-hit 
 
 Two input modes. Provide EXACTLY ONE:
 
-1) SINGLE-FILE via 'code': a Go source blob. Either a snippet declaring 'func run(ctx context.Context) (any, error)' in any package other than 'main' (the wrapper provides func main(); your return value becomes result.value), OR a complete 'package main' program (you own stdout/stderr; write /app/.kode-gopher/result.json for structured output).
+1) SINGLE-FILE via 'code': a Go source blob. Either a snippet declaring 'func run(ctx context.Context) (any, error)' in any package ('main' too, as long as you don't write func main; the wrapper provides func main(); your return value becomes result.value), OR a complete 'package main' program with func main (you own stdout/stderr; write JSON to /app/.kode-gopher/result.json for structured output: it becomes result.value).
 
 2) MULTI-FILE via 'files': map of path -> source. Root files (no '/' in key) share the entry-point package; subdirectory files are separate helper packages. The synthesized module name is 'kode_gopher_user' — a helper at 'helper/util.go' is imported as 'kode_gopher_user/helper'. If you include a 'go.mod' file the executor uses YOUR version pins instead of the prewarm lockfile; you take on any resulting recompile cost.
 
@@ -49,6 +49,8 @@ Google Cloud calls authenticate automatically with Application Default Credentia
 
 Structured results are capped at 256 KiB (larger payloads are dropped with a warning). Filter, aggregate, and project API responses inside run(ctx) into small structs or slices rather than returning raw *pb structs or full Kubernetes objects (such as corev1.PodList with metadata.managedFields) verbatim; sdk/gkeutil provides DialClientset, ScrubPodList/ScrubObject, and ClusterLogs for GKE clusters and logs.
 
+If every compiler error is in a root file and is an unused import or a missing well-known package qualifier (fmt, strings, corev1, metav1, ...), kode-gopher blanks the unused ones (_ "path") or adds the missing ones, builds again, and lists each change in warnings; line numbers stay the same. Errors in helper packages you fix yourself.
+
 Image attachments: write PNG, JPEG, or WebP files under /app/.kode-gopher/attachments/ (up to 8 regular files, 2 MiB total) to return them as native MCP ImageContent blocks instead of base64-encoding images in JSON.
 ```
 
@@ -56,7 +58,7 @@ Image attachments: write PNG, JPEG, or WebP files under /app/.kode-gopher/attach
 
 | Field | Type | Description |
 |---|---|---|
-| `code` | string | Single-file Go source to ship into the sandbox. EITHER a snippet declaring 'func run(ctx context.Context) (any, error)' (the value run returns is JSON-marshaled and surfaced as result.value; the wrapper provides func main()), OR a complete 'package main' program (your code owns stdout/stderr; if you want a structured result write it to /app/.kode-gopher/result.json yourself). Mutually exclusive with 'files'. |
+| `code` | string | Single-file Go source to ship into the sandbox. EITHER a snippet declaring 'func run(ctx context.Context) (any, error)' and no func main, in any package (the value run returns is JSON-marshaled and surfaced as result.value; the wrapper provides func main()), OR a complete 'package main' program with func main (your code owns stdout/stderr; if you want a structured result write JSON to /app/.kode-gopher/result.json yourself). Mutually exclusive with 'files'. |
 | `extra_imports` | array of string | Optional list of import paths to add via a generated blank-import companion file. Use to nudge go mod tidy when you know your snippet needs a package the prewarmed image has cached but you haven't declared the import in source yet. |
 | `files` | object | Multi-file Go source. Keys are paths relative to /app (e.g. 'main.go', 'util.go', 'helper/mypkg.go'). Root files (no '/' in key) must share a package name; wrapped mode requires exactly one root file with 'func run(ctx context.Context) (any, error)'. Subdirectory files pass through unchanged as separate packages. Paths under 'persist' and '.kode-gopher' are reserved (read/write /app/persist from Go code at runtime). If a key equals 'go.mod' the executor uses your version pins instead of the prewarm lockfile — you own version selection (and any recompile cost) in that case. Mutually exclusive with 'code'. |
 | `read_only` | boolean | Optional: restrict this run's Google Cloud credentials to read-only OAuth scopes (cloud-platform.read-only, devstorage.read_only, bigquery.readonly, logging.read, monitoring.read, trace.readonly). Supported for --credentials=service, service-account or workload-identity-federation --credentials=access-token, and --read-only OAuth deployments; fails closed rather than forwarding full-scope credentials when the configured credential mode cannot restrict scopes. |
@@ -74,7 +76,8 @@ Image attachments: write PNG, JPEG, or WebP files under /app/.kode-gopher/attach
 | `exit_code` (required) | integer | Exit code of the phase that ran last: the build step's for phase=build, the program's for phase=run. |
 | `mode` (required) | string | 'wrapped' (a snippet with func run, wrapped by kode-gopher) or 'verbatim' (a full package main, run as is). |
 | `phase` (required) | string | Where execution stopped: 'build' (the build failed: compiler errors, a go mod tidy failure such as an unknown module, or the build was killed by a timeout or out of memory; stderr says which) or 'run' (it built and ran). |
-| `result` | object | The structured result, when the program wrote one: a snippet's wrapper writes it when run returns or panics; a full program only if it wrote /app/.kode-gopher/result.json. Absent if the process exited or was killed first (os.Exit, log.Fatal, a timeout), or if the result was dropped (see warnings). |
+| `repaired` | boolean | True when kode-gopher changed your source before the build that this result reports (a package clause it added, or imports it fixed after a build that failed only on imports); warnings say what changed. |
+| `result` | object | The structured result, when the program wrote one: a snippet's wrapper writes it when run returns or panics; a full program only if it wrote /app/.kode-gopher/result.json (either {"kind": "ok", "value": ...} or any other JSON value, which becomes value). Absent if the process exited or was killed first (os.Exit, log.Fatal, a timeout), or if the result was dropped (see warnings). |
 | `result.kind` (required) | string | 'ok' (run returned a value), 'error' (run returned an error), 'panic' (run panicked), or 'marshal_error' (the returned value couldn't be encoded as JSON). |
 | `result.message` | string | For kind=error, panic or marshal_error: the error or panic message. |
 | `result.stack` | string | For kind=panic: the goroutine stack. |
@@ -83,7 +86,7 @@ Image attachments: write PNG, JPEG, or WebP files under /app/.kode-gopher/attach
 | `stderr` | string | Standard error of the phase that ran last. Long output keeps its first and last 8 KiB, with the middle elided. |
 | `stdout` | string | Standard output of the phase that ran last. Long output keeps its first and last 8 KiB, with the middle elided. |
 | `tidied` (required) | boolean | True when the build ran go mod tidy because the code imports a package outside the prewarmed lockfile (slower). |
-| `warnings` | array of string | Notes for the caller: go mod tidy moved modules off the prewarmed versions (slow recompiles), why the result is missing (too large, not valid JSON, or it couldn't be fetched), or why an entry in /app/.kode-gopher/attachments/ was skipped. |
+| `warnings` | array of string | Notes for the caller: how kode-gopher changed your source before building (a package clause it added; after a build that failed only on imports, the unused imports it made blank and the well-known imports it added before building again), go mod tidy moved modules off the prewarmed versions (slow recompiles), why the result is missing (too large, not valid JSON, or it couldn't be fetched), or why an entry in /app/.kode-gopher/attachments/ was skipped. |
 
 ## `gcp_auth_status`
 

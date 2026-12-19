@@ -67,6 +67,7 @@ type CaptureRecord struct {
 	Mode         string            `json:"mode,omitempty"`
 	ExitCode     int               `json:"exit_code"`
 	Tidied       bool              `json:"tidied"`
+	Repaired     bool              `json:"repaired,omitempty"`
 	BuildMS      int64             `json:"build_ms,omitempty"`
 	DurationMS   int64             `json:"duration_ms"`
 	ExtraImports []string          `json:"extra_imports,omitempty"`
@@ -139,6 +140,7 @@ func (c *capturer) recordOutcome(inputFiles map[string][]byte, extraImports []st
 		Mode:         out.Mode,
 		ExitCode:     out.ExitCode,
 		Tidied:       out.Tidied,
+		Repaired:     out.Repaired,
 		BuildMS:      out.BuildMS,
 		DurationMS:   out.DurationMS,
 		ExtraImports: slices.Clone(extraImports),
@@ -190,6 +192,11 @@ func classifyOutcomeStatus(out *ExecuteGoCodeOutput) string {
 	}
 	if out.ExitCode != 0 || (out.Result != nil && out.Result.Kind != "ok") {
 		return "run_error"
+	}
+	// Repaired calls are recorded in failures mode: the source the
+	// model sent had a mistake kode-gopher fixed for it.
+	if out.Repaired {
+		return "repaired"
 	}
 	if out.Tidied {
 		return "tidied"

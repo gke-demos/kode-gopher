@@ -20,6 +20,7 @@ Read before changing a subsystem:
 | `cmd/sandbox-server` | the in-pod server that builds and runs snippets (part of the sandbox image) |
 | `cmd/mcp-smoketest` | drives `kode-gopher serve` over MCP, for the smoketest scripts |
 | `internal/normalize`, `internal/wrapper` | turn a snippet or files into a buildable `package main` |
+| `internal/importfix` | repair unused and missing imports from the compiler's errors, for the executor's one rebuild |
 | `internal/executor` | the host side of build, run and fetch |
 | `internal/sandbox` | agent-sandbox claims, leases, dialing |
 | `internal/mcp` | the MCP tools and their descriptions |

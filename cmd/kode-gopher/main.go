@@ -234,6 +234,7 @@ func run(path, namespace, kubeContext string, openTimeout, execTimeout time.Dura
 	if err != nil {
 		return 0, err
 	}
+	outcome.Warnings = append(append([]string(nil), norm.Fixes...), outcome.Warnings...)
 
 	printOutcome(outcome)
 	return outcome.ExitCode, nil

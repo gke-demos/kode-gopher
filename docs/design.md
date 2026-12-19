@@ -46,7 +46,8 @@ Three MCP tools, one execution backend, one credential abstraction.
 
 - **`kode-gopher serve`** — an MCP server (stdio transport) built on `github.com/modelcontextprotocol/go-sdk`. Hosts the tool registrations.
 - **Executor** — owns one long-lived `*goruntime.Session` (from `github.com/gke-demos/go-runtime-sandbox/pkg/goruntime`) for the lifetime of the server process. Serializes calls with a mutex. Calls `Reset` between invocations to clear `/app` (preserving `/app/persist`, `$GOCACHE`, and `$GOMODCACHE`).
-- **Wrapper / normalizer** — accepts either a snippet (a `func run(ctx) (any, error)` body) or a full `package main`. If a snippet, wraps it in a template that handles the result-file write, panic recovery, and JSON marshaling. If a full main, uses it verbatim and trusts the program to write the result file itself.
+- **Wrapper / normalizer** — accepts either a snippet (a `func run(ctx) (any, error)` body, in any package; a `package main` file is a snippet when no file declares `func main`) or a full `package main` with `func main`. If a snippet, wraps it in a template that handles the result-file write, panic recovery, and JSON marshaling. If a full main, uses it verbatim and trusts the program to write the result file itself. A file with no package clause gets one when that's unambiguous, on its first declaration's line so line numbers don't move.
+- **Import repair** (`internal/importfix`) — when a build fails, the executor reads the compiler's `imported and not used` and `undefined: X` errors, and, when every diagnostic is one of those in a root file (and each `X` is a known package name used as `X.Sel`), makes the unused imports blank (`_ "path"`) and adds well-known missing ones (a fixed name→path table), then builds once more. Line numbers are kept, and the outcome's `warnings` list each change. See `docs/decisions.md`.
 - **Credential source** — abstraction over two implementations: `forwarded` (host reads local ADC JSON, materializes it into the sandbox Files map under `/app/.kode-gopher/creds/adc.json`, sets `GOOGLE_APPLICATION_CREDENTIALS` for the run command) and `workload` (no-op materialize; rely on the pod's metadata server).
 - **Sandbox image** — extends the upstream `go-runtime-sandbox` image. A build-time `prewarm` program imports every curated GCP package once so `$GOCACHE` and `$GOMODCACHE` are populated before first user execution.
 - **GKE manifests** — `SandboxTemplate` (referencing our image, `runtimeClassName: gvisor`), Workload Identity binding (KSA ↔ GSA), NetworkPolicy (Google IP allowlist), `SandboxWarmPool` (replicas=2).
@@ -136,6 +137,8 @@ Why a file instead of a stdout sentinel:
 - The wrapper can encode richer discriminated states: `{"kind": "ok", "value": ...}`, `{"kind": "error", "message": ...}`, `{"kind": "panic", "stack": ...}`, `{"kind": "marshal_error", "type": "..."}`.
 - The contract is symmetric: a user submitting a full `package main` writes their own `/app/.kode-gopher/result.json`; the wrapper case writes the same shape for them.
 
+A full program may also write any other JSON value (an object, an array, a string, a number), which becomes the `value` of an `ok` result. The file counts as the envelope only when it's a JSON object with a string `kind` and no keys besides `kind`, `value`, `message`, `stack` and `type`; anything else, a Kubernetes object with its `apiVersion` and `metadata` for one, is a bare value. Models told to "write JSON to result.json" marshal their answer straight into the file, and the stricter reading flagged those runs as errors although they exited 0.
+
 ## Build model
 
 Inside the sandbox, every invocation is:
@@ -195,6 +198,8 @@ kode-gopher/
 │   │   └── template.go.tmpl # the func run(ctx) wrapper; panic recovery; marshal-error handling
 │   ├── normalize/
 │   │   └── normalize.go     # package-main detection; extra_imports merge; pure & unit-testable
+│   ├── importfix/
+│   │   └── importfix.go     # unused/missing import repair from compiler errors; pure
 │   ├── creds/
 │   │   ├── source.go        # CredentialSource interface: Mode/IdentityHint/MaterializeForSandbox/Expiry
 │   │   ├── forwarded.go     # reads ~/.config/gcloud/application_default_credentials.json
