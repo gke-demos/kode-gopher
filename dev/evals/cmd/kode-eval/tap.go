@@ -24,6 +24,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -40,34 +41,30 @@ const clientGrace = 2 * time.Second
 // waits for before reading the log; <log>.pid tells the runner whether a
 // tap without a marker is still finishing or was killed.
 func cmdTap(args []string) int {
-	fs := flag.NewFlagSet("tap", flag.ContinueOnError)
-	logPath := fs.String("log", "", "JSONL file to write tool-call records to, truncated first (required)")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	rest := fs.Args()
-	if *logPath == "" || len(rest) == 0 {
-		fmt.Fprintln(os.Stderr, "usage: kode-eval tap --log file -- <command> [args...]")
+	logPath, env, rest, ok := parseTapFlags(args)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "usage: kode-eval tap --log file [--env KEY=VALUE ...] -- <command> [args...]")
 		return 2
 	}
 	// A client that dies (a run killed at its timeout) must not take the
 	// tap down with SIGPIPE before it has written its log.
 	signal.Ignore(syscall.SIGPIPE)
-	_ = os.Remove(tap.DoneMarker(*logPath))
-	if err := os.WriteFile(tap.PIDFile(*logPath), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+	_ = os.Remove(tap.DoneMarker(logPath))
+	if err := os.WriteFile(tap.PIDFile(logPath), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, "kode-eval tap:", err)
 	}
-	logFile, err := os.OpenFile(*logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- the operator's (the runner's) path
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- the operator's (the runner's) path
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "kode-eval tap:", err)
 		return 1
 	}
 	rec := tap.NewRecorder(logFile)
 	var once sync.Once
-	finish := func() { once.Do(func() { finishLog(rec, logFile, *logPath) }) }
+	finish := func() { once.Do(func() { finishLog(rec, logFile, logPath) }) }
 
 	cmd := exec.Command(rest[0], rest[1:]...) // #nosec G204 -- the operator's MCP server command
 	cmd.Stderr = os.Stderr
+	cmd.Env = serverEnv(os.Environ(), env)
 	serverIn, err := cmd.StdinPipe()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "kode-eval tap:", err)
@@ -136,4 +133,46 @@ func finishLog(rec *tap.Recorder, logFile *os.File, logPath string) {
 	if err := os.WriteFile(tap.DoneMarker(logPath), nil, 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, "kode-eval tap:", err)
 	}
+}
+
+// serverEnv applies --env settings to the tap's own environment. The
+// runner passes the server's environment here as well as to the harness,
+// so what the server gets (no Google credentials for the k8s set) doesn't
+// depend on how a harness merges an MCP server's env block: one that
+// skipped empty values would leave the operator's ADC path in place.
+func serverEnv(environ, set []string) []string {
+	drop := map[string]bool{}
+	var add []string
+	for _, kv := range set {
+		k, v, _ := strings.Cut(kv, "=")
+		drop[k] = true
+		if v != "" {
+			add = append(add, kv)
+		}
+	}
+	out := make([]string, 0, len(environ)+len(add))
+	for _, kv := range environ {
+		if k, _, _ := strings.Cut(kv, "="); !drop[k] {
+			out = append(out, kv)
+		}
+	}
+	return append(out, add...)
+}
+
+// parseTapFlags reads --log, the --env settings and the server command.
+func parseTapFlags(args []string) (logPath string, env, rest []string, ok bool) {
+	fs := flag.NewFlagSet("tap", flag.ContinueOnError)
+	fs.StringVar(&logPath, "log", "", "JSONL file to write tool-call records to, truncated first (required)")
+	fs.Func("env", "KEY=VALUE for the server's environment, repeatable; an empty VALUE unsets KEY", func(s string) error {
+		if k, _, ok := strings.Cut(s, "="); !ok || k == "" {
+			return fmt.Errorf("--env %q: want KEY=VALUE", s)
+		}
+		env = append(env, s)
+		return nil
+	})
+	if err := fs.Parse(args); err != nil {
+		return "", nil, nil, false
+	}
+	rest = fs.Args()
+	return logPath, env, rest, logPath != "" && len(rest) > 0
 }

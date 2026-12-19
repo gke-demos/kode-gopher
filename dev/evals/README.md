@@ -135,7 +135,9 @@ kode-gopher's tool description says sandboxes have no in-cluster access.
 The host-side `kode-gopher serve` runs with the kind kubeconfig, which the
 model never sees. For the k8s set it also runs with an empty `HOME` and
 blank `GOOGLE_*` variables, so no local ADC is forwarded
-(`gcp_auth_status` reports `mode=none`).
+(`gcp_auth_status` reports `mode=none`). The tap applies these itself
+(`--env`) before starting the server, so they hold whichever way a
+harness merges an MCP server's `env` block.
 
 **Image.** When the current sources' sandbox tag is published, `up.sh` has
 the sandbox node pull it straight from GHCR rather than copying 2.6 GB
@@ -329,7 +331,7 @@ transcript parser test.
 | Driver | How it runs |
 |---|---|
 | `claude` | `claude -p … --output-format stream-json`, empty `CLAUDE_CONFIG_DIR`, `--tools ""`, only `mcp__kodegopher` allowed, `--permission-mode dontAsk`, `--strict-mcp-config`, `--max-budget-usd` |
-| `core-agent` | `core-agent -p … -c <run>/core-agent/config.json`, as k8s-lookout's triage eval runs it: HOME and cwd are empty scratch dirs, every built-in tool disabled, permission mode `allow` with only `mcp:kodegopher_*` allowed, MCP digesting, agentic tools, background agents, checkpoints, the watchdog and session titles off, `--max-session-cost-usd`, `max_wallclock_seconds` from `--timeout` (killed a minute later as a backstop). The provider follows the model: `gemini-*` on `vertex`, anything else on `anthropic-vertex`; `CORE_AGENT_PROVIDER` pins one. Model calls use Google ADC (the operator's `~/.config/gcloud` file, named explicitly since HOME is empty), project from `ANTHROPIC_VERTEX_PROJECT_ID`, location from `CLOUD_ML_REGION` (default `global`, where Gemini 4 models are served). Tools appear as `kodegopher_<tool>`. With every built-in disabled its prompt is a little smaller than Claude Code's (about 6–9k prompt tokens a turn against 8–14k in the first baseline). |
+| `core-agent` | `core-agent -p … -c <run>/core-agent/config.json`, as k8s-lookout's triage eval runs it: HOME and cwd are empty scratch dirs, every built-in tool disabled, permission mode `allow` with only `mcp:kodegopher_*` allowed, MCP digesting, agentic tools, background agents, checkpoints, the watchdog and session titles off, `--max-session-cost-usd`, `max_wallclock_seconds` from `--timeout` (killed a minute later as a backstop). The provider follows the model: `gemini-*` on `vertex`, anything else on `anthropic-vertex`; `CORE_AGENT_PROVIDER` pins one. Model calls use Google ADC (the operator's `~/.config/gcloud` file, named explicitly since HOME is empty), project from `ANTHROPIC_VERTEX_PROJECT_ID`, location from `GOOGLE_CLOUD_LOCATION` if set, else `global` for Gemini (where Gemini 4 models are served) and `CLOUD_ML_REGION` (default `global`) for Claude. Tools appear as `kodegopher_<tool>`. With every built-in disabled its prompt is a little smaller than Claude Code's (about 6–9k prompt tokens a turn against 8–14k in the first baseline). |
 
 ## Analyzer
 

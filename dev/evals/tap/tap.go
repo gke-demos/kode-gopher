@@ -31,6 +31,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"sort"
@@ -286,5 +287,22 @@ func exited(pidFile string) bool {
 	if err != nil || pid <= 0 {
 		return false
 	}
-	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		return true
+	}
+	return zombie(pid)
+}
+
+// zombie reports whether pid has exited but not been reaped (state Z in
+// /proc/<pid>/stat), which signal 0 still reaches. Off Linux, or when
+// /proc can't be read, it reports false.
+func zombie(pid int) bool {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)) // #nosec G304 -- procfs path from a numeric pid
+	if err != nil {
+		return false
+	}
+	// pid (comm) state ...: comm may hold spaces and parens, so read the
+	// state after the last ")".
+	i := bytes.LastIndexByte(b, ')')
+	return i >= 0 && i+2 < len(b) && b[i+2] == 'Z'
 }

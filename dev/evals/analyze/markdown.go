@@ -52,8 +52,13 @@ func (r *Report) Markdown() string {
 		if a.ExecCalls > 0 {
 			okPct = 100 * float64(a.ExecOK) / float64(a.ExecCalls)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %d | %d | %d | $%.3f | $%.3f | %.1f | %.1f | %.0f%% | %d | %.0f | %.1f |\n", a.Driver, a.Model, a.Runs,
-			a.Passed, a.NotRun, a.CostUSD, perRun, a.MeanTurns, a.MeanExec, okPct, a.BuildErrors, a.MeanOutputTokens, a.MedianDurationS)
+		cost, per := fmt.Sprintf("$%.3f", a.CostUSD), fmt.Sprintf("$%.3f", perRun)
+		if a.CostUnknown > 0 {
+			// A lower bound: those runs reported no cost.
+			cost, per = fmt.Sprintf("≥ %s (%d unknown)", cost, a.CostUnknown), "n/a"
+		}
+		fmt.Fprintf(&b, "| %s | %s | %d | %d | %d | %s | %s | %.1f | %.1f | %.0f%% | %d | %.0f | %.1f |\n", a.Driver, a.Model, a.Runs,
+			a.Passed, a.NotRun, cost, per, a.MeanTurns, a.MeanExec, okPct, a.BuildErrors, a.MeanOutputTokens, a.MedianDurationS)
 	}
 
 	section(&b, "Failures by kind")

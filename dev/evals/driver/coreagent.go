@@ -170,10 +170,13 @@ func (c *CoreAgent) Args(req Request, configPath string) []string {
 // coreAgentEnv is the agent's environment: the operator's, minus the
 // variables above, with HOME at an empty dir. Model calls authenticate
 // with Google ADC, which core-agent would look for under the new HOME,
-// so the real ADC file is named explicitly; GOOGLE_CLOUD_PROJECT and
-// GOOGLE_CLOUD_LOCATION (Gemini on vertex) default from the Claude
-// Vertex variables. Gemini 4 models are served from `global` only.
-func coreAgentEnv(environ []string, home string) []string {
+// so the real ADC file is named explicitly. GOOGLE_CLOUD_PROJECT
+// defaults from the Claude Vertex project. GOOGLE_CLOUD_LOCATION, when
+// not set, is `global` for Gemini on vertex (Gemini 4 models are served
+// there only) and CLOUD_ML_REGION (else `global`) for Claude on
+// anthropic-vertex: one eval can mix both, and a regional Claude setup
+// must not send Gemini runs to its region.
+func coreAgentEnv(environ []string, home, provider string) []string {
 	get := func(k string) string {
 		for i := len(environ) - 1; i >= 0; i-- {
 			if key, v, ok := strings.Cut(environ[i], "="); ok && key == k {
@@ -195,9 +198,9 @@ func coreAgentEnv(environ []string, home string) []string {
 		extra["GOOGLE_CLOUD_PROJECT"] = get("ANTHROPIC_VERTEX_PROJECT_ID")
 	}
 	if get("GOOGLE_CLOUD_LOCATION") == "" {
-		loc := get("CLOUD_ML_REGION")
-		if loc == "" {
-			loc = "global"
+		loc := "global"
+		if r := get("CLOUD_ML_REGION"); r != "" && provider != "vertex" {
+			loc = r
 		}
 		extra["GOOGLE_CLOUD_LOCATION"] = loc
 	}
@@ -263,7 +266,7 @@ func (c *CoreAgent) Run(ctx context.Context, req Request) (Result, error) {
 	}
 	cmd := exec.CommandContext(ctx, c.Binary, c.Args(req, cfgPath)...) // #nosec G204 -- the operator's harness binary and the eval's own flags
 	cmd.Dir = cwd
-	cmd.Env = coreAgentEnv(Environ(), home)
+	cmd.Env = coreAgentEnv(Environ(), home, c.ProviderFor(req.Model))
 	cmd.Stdout = transcript
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -153,11 +154,14 @@ func TestTapServerGone(t *testing.T) {
 
 // TestTapSignalThenKill: the client sends SIGTERM with a call in flight
 // and SIGKILLs the tap soon after, as Claude Code does. The call must be
-// in the log, as unanswered, with the done marker written.
+// in the log, as unanswered, with the done marker written, though the
+// tap never got to its normal exit path.
 func TestTapSignalThenKill(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "tap.jsonl")
-	// The server ignores SIGTERM and never answers.
-	cmd := startTapWith(t, logPath, "trap '' TERM; read line; sleep 3")
+	dir := t.TempDir()
+	logPath, serverPID := filepath.Join(dir, "tap.jsonl"), filepath.Join(dir, "server.pid")
+	// The server ignores SIGTERM, never answers and outlives the tap.
+	cmd := startTapWith(t, logPath, `echo $$ > `+serverPID+`; trap '' TERM; read line; exec sleep 30`)
+	t.Cleanup(func() { killPIDFile(serverPID) })
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -173,14 +177,45 @@ func TestTapSignalThenKill(t *testing.T) {
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	if tap.WaitDone(logPath, 5*time.Second) != tap.Done {
-		t.Fatal("no done marker after SIGTERM")
-	}
+	time.Sleep(200 * time.Millisecond)
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
+	if got := tap.WaitDone(logPath, time.Second); got != tap.Done {
+		t.Fatalf("WaitDone = %v, want Done", got)
+	}
 	recs := readLog(t, logPath)
 	if len(recs) != 1 || !recs[0].NoResponse || recs[0].Tool != "execute_go_code" {
 		t.Errorf("records = %+v", recs)
+	}
+}
+
+// killPIDFile kills the process whose pid a test server wrote.
+func killPIDFile(path string) {
+	b, err := os.ReadFile(path) // #nosec G304 -- the test's own file
+	if err != nil {
+		return
+	}
+	if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 0 {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	}
+}
+
+// TestTapServerEnv: --env sets and unsets the server's variables itself,
+// whatever environment the harness handed the tap.
+func TestTapServerEnv(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "tap.jsonl")
+	script := `[ -z "${GOOGLE_APPLICATION_CREDENTIALS+set}" ] && [ "$HOME" = /empty ] && [ "$KEEP" = yes ] || exit 3`
+	cmd := exec.Command(os.Args[0], "--log", logPath, "--env", "GOOGLE_APPLICATION_CREDENTIALS=", "--env", "HOME=/empty",
+		"--", "sh", "-c", script) // #nosec G204 -- this test binary
+	cmd.Env = append(os.Environ(), "KODE_EVAL_TAP_TEST=1", "GOOGLE_APPLICATION_CREDENTIALS=/operator/adc.json", "KEEP=yes")
+	cmd.Stdin = strings.NewReader("")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("server saw the wrong environment: %v %s", err, out)
+	}
+	bad := exec.Command(os.Args[0], "--log", logPath, "--env", "=x", "--", "true") // #nosec G204 -- this test binary
+	bad.Env = append(os.Environ(), "KODE_EVAL_TAP_TEST=1")
+	if err := bad.Run(); err == nil {
+		t.Error("--env without a key must be refused")
 	}
 }
 

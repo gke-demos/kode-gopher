@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -458,6 +459,18 @@ func (e *eval) mcpServer(s *scenario.Scenario, dir string) driver.MCPServer {
 			env[k] = ""
 		}
 	}
+	// The tap applies the env itself too (see cmd tap's serverEnv), so the
+	// server's isolation doesn't rest on the harness's env merge.
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	tapArgs := []string{args[0], args[1], args[2]} // tap --log <file>
+	for _, k := range keys {
+		tapArgs = append(tapArgs, "--env", k+"="+env[k])
+	}
+	args = append(tapArgs, args[3:]...)
 	return driver.MCPServer{Name: ServerName, Command: sv.Tap, Args: args, Env: env}
 }
 

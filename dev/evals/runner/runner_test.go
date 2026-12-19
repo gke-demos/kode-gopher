@@ -203,6 +203,14 @@ func TestMCPServerEnv(t *testing.T) {
 	if _, ok := k8s.Env["GOOGLE_APPLICATION_CREDENTIALS"]; !ok {
 		t.Error("k8s env must blank GOOGLE_APPLICATION_CREDENTIALS, not leave it inherited")
 	}
+	// The tap applies the same env itself, before the server command.
+	args := strings.Join(k8s.Args, " ")
+	sep := strings.Index(args, " -- ")
+	for _, want := range []string{"--env GOOGLE_APPLICATION_CREDENTIALS= ", "--env HOME=/empty ", "--env KUBECONFIG=/kc "} {
+		if i := strings.Index(args, want); i < 0 || i > sep {
+			t.Errorf("tap args lack %q before --: %s", want, args)
+		}
+	}
 	g := testScenario("bucket")
 	g.Set = scenario.SetGCP
 	gcp := e.mcpServer(g, "/run")

@@ -451,3 +451,26 @@ func TestCoreAgentRun(t *testing.T) {
 		t.Error("Claude models run on anthropic-vertex")
 	}
 }
+
+// TestCoreAgentLocation: a regional Claude setup (CLOUD_ML_REGION) must
+// not send Gemini runs to its region; an explicit location wins.
+func TestCoreAgentLocation(t *testing.T) {
+	loc := func(env []string, provider string) string {
+		for _, kv := range coreAgentEnv(env, "/h", provider) {
+			if v, ok := strings.CutPrefix(kv, "GOOGLE_CLOUD_LOCATION="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	regional := []string{"CLOUD_ML_REGION=us-east5"}
+	if got := loc(regional, "vertex"); got != "global" {
+		t.Errorf("gemini location = %q, want global", got)
+	}
+	if got := loc(regional, "anthropic-vertex"); got != "us-east5" {
+		t.Errorf("claude location = %q, want us-east5", got)
+	}
+	if got := loc(append(regional, "GOOGLE_CLOUD_LOCATION=europe-west4"), "vertex"); got != "europe-west4" {
+		t.Errorf("explicit location = %q", got)
+	}
+}

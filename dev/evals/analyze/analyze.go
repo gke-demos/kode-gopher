@@ -155,8 +155,11 @@ type ArmRow struct {
 	Runs   int    `json:"runs"`
 	NotRun int    `json:"not_run"`
 	Passed int    `json:"passed"`
-	// CostUSD is the agents' cost, judge excluded.
+	// CostUSD is the agents' reported cost, judge excluded. CostUnknown
+	// runs (killed, crashed, an unpriced model) reported none, so with
+	// any of them CostUSD is a lower bound.
 	CostUSD     float64 `json:"cost_usd"`
+	CostUnknown int     `json:"cost_unknown,omitempty"`
 	MeanTurns   float64 `json:"mean_turns"`
 	MeanExec    float64 `json:"mean_exec_calls"`
 	ExecCalls   int     `json:"exec_calls"`
@@ -595,7 +598,11 @@ func arms(runs []corpus.Run) []ArmRow {
 		if r.Grade.Passed {
 			a.row.Passed++
 		}
-		a.row.CostUSD += r.CostUSD
+		if r.CostUnknown {
+			a.row.CostUnknown++
+		} else {
+			a.row.CostUSD += r.CostUSD
+		}
 		a.row.ExecCalls += r.Exec.Calls
 		a.row.ExecOK += r.Exec.OK
 		a.row.BuildErrors += r.Exec.BuildErrors
