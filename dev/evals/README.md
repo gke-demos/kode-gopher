@@ -130,8 +130,10 @@ the GCE metadata server: on a GCE host (a Cloud Workstation) kind pods
 could otherwise fetch the host's service-account token through NAT, and
 Google client libraries use it unasked. The template's egress policy
 blocks it, which needs kind v0.24 or newer (kindnet NetworkPolicy);
-`up.sh` checks the version. The system prompt tells the model this, since
-kode-gopher's tool description says sandboxes have no in-cluster access.
+`up.sh` checks the version. The system prompt tells the model this:
+kode-gopher's tool description doesn't say how a sandbox reaches its
+cluster, and the one route it names, `gkeutil.DialClientset` with Google
+credentials, doesn't apply to kind.
 The host-side `kode-gopher serve` runs with the kind kubeconfig, which the
 model never sees. For the k8s set it also runs with an empty `HOME` and
 blank `GOOGLE_*` variables, so no local ADC is forwarded

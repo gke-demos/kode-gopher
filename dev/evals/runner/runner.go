@@ -50,9 +50,10 @@ var tapWait = 30 * time.Second
 const ServerName = "kodegopher"
 
 // System prompts per set. They say how the sandbox reaches its target,
-// which the model can't discover: kode-gopher's own tool description
-// says sandboxes have no in-cluster access, true of its shipped
-// template but not of the eval's (dev/evals/kind).
+// which the model can't discover: kode-gopher's tool description doesn't
+// say how a sandbox reaches its cluster, and the one route it names
+// (gkeutil.DialClientset, Google credentials) doesn't apply to the eval's
+// kind cluster (dev/evals/kind).
 const (
 	SystemK8s = "You are an SRE investigating a Kubernetes cluster. Your only tools are kode-gopher's MCP tools: " +
 		"they build and run Go programs you write, in a sandbox pod inside the cluster in question. In a program " +
