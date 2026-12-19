@@ -106,6 +106,9 @@ type ExecStats struct {
 	// around the build (bad input, sandbox trouble), or no response.
 	ToolErrors int `json:"tool_errors"`
 	Tidied     int `json:"tidied"`
+	// Repaired: calls kode-gopher changed before the build it reports
+	// (a package clause added, imports fixed after an import-only failure).
+	Repaired int `json:"repaired,omitempty"`
 	// Snippets: distinct programs (by CodeSHA256).
 	Snippets int `json:"snippets"`
 	// FirstOKSeq: the Seq of the first successful execute_go_code call,
@@ -214,6 +217,7 @@ type Call struct {
 	Phase       string   `json:"phase,omitempty"`
 	ExitCode    *int     `json:"exit_code,omitempty"`
 	Tidied      bool     `json:"tidied,omitempty"`
+	Repaired    bool     `json:"repaired,omitempty"`
 	BuildMS     int64    `json:"build_ms,omitempty"`
 	DurationMS  int64    `json:"duration_ms,omitempty"`
 	ResultKind  string   `json:"result_kind,omitempty"`

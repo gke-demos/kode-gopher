@@ -111,7 +111,7 @@ func fillExecInput(c *Call, raw json.RawMessage) {
 }
 
 func fillExecOutput(c *Call, out *mcp.ExecuteGoCodeOutput) {
-	c.Mode, c.Phase, c.Tidied = out.Mode, out.Phase, out.Tidied
+	c.Mode, c.Phase, c.Tidied, c.Repaired = out.Mode, out.Phase, out.Tidied, out.Repaired
 	exit := out.ExitCode
 	c.ExitCode = &exit
 	c.BuildMS, c.DurationMS = out.BuildMS, out.DurationMS
@@ -220,6 +220,9 @@ func Stats(calls []Call) ExecStats {
 		s.Calls++
 		if c.Tidied {
 			s.Tidied++
+		}
+		if c.Repaired {
+			s.Repaired++
 		}
 		if c.CodeSHA256 != "" {
 			shas[c.CodeSHA256] = true

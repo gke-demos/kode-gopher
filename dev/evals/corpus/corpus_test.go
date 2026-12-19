@@ -379,3 +379,19 @@ func TestJoinCaptureTruncated(t *testing.T) {
 		t.Error("the call lost its full source")
 	}
 }
+
+// TestFromTapRepaired: kode-gopher's repaired flag reaches the call and
+// the run's stats, and the call keeps the source as the model sent it.
+func TestFromTapRepaired(t *testing.T) {
+	c := FromTap(tap.Record{
+		Seq: 1, Tool: ExecTool, Arguments: codeArgs(t, snippet),
+		Result: execResult(t, mcp.ExecuteGoCodeOutput{Phase: "run", Repaired: true, Warnings: []string{"import: blanked unused \"os\""},
+			Result: &mcp.Result{Kind: "ok"}}, false),
+	})
+	if !c.Repaired || c.Files["main.go"] != snippet || len(c.Warnings) != 1 {
+		t.Errorf("call = %+v", c)
+	}
+	if s := Stats([]Call{c, {Tool: ExecTool}}); s.Repaired != 1 || s.Calls != 2 {
+		t.Errorf("stats = %+v", s)
+	}
+}

@@ -169,7 +169,7 @@ Removing or renaming one bumps the version.
 | `answer` | the final answer |
 | `turns`, `cost_usd`, `usage` | from the harness; `usage` has input, output, cache-read and cache-write tokens. `cost_unknown` is set when the harness never reported a cost (killed, crashed): `cost_usd` is then a lower bound |
 | `tool_calls`, `tool_calls_by_name`, `denied_calls` | the harness's own count |
-| `exec` | from the capture: `calls`, `ok`, `build_errors`, `run_errors`, `tool_errors`, `tidied`, `snippets` (distinct programs), `first_ok_seq` |
+| `exec` | from the capture: `calls`, `ok`, `build_errors`, `run_errors`, `tool_errors`, `tidied`, `repaired`, `snippets` (distinct programs), `first_ok_seq` |
 | `grade` | see [Grading](#grading) |
 
 **Call** (`calls.jsonl`), for every tool:
@@ -196,7 +196,7 @@ Removing or renaming one bumps the version.
 | `extra_imports`, `read_only` | as sent |
 | `code_sha256` | hash of `files`, so resent programs dedupe |
 | `lines`, `imports`, `package` | from parsing the source (`package` "main" means verbatim mode) |
-| `mode`, `phase`, `exit_code`, `tidied`, `build_ms`, `duration_ms`, `result_kind`, `warnings` | from kode-gopher's structured output |
+| `mode`, `phase`, `exit_code`, `tidied`, `repaired`, `build_ms`, `duration_ms`, `result_kind`, `warnings` | from kode-gopher's structured output (`repaired`: kode-gopher changed the source before the build it reports; `warnings` say how; `code_sha256` and `files` stay the source as sent) |
 | `result_bytes`, `stdout_bytes`, `stderr_bytes` | sizes |
 | `capture_status`, `stage` | from kode-gopher's debug record of the call |
 | `attempt`, `retry_of` | `attempt` is n for the n-th call in an unbroken streak of failures (1 after a success); `retry_of` is the failed call it follows |
