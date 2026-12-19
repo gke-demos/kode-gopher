@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package driver runs an agent harness (Claude Code today; core-agent
-// or a Gemini harness next) on one scenario prompt with exactly one MCP
-// server, kode-gopher, and normalizes what it reports.
+// Package driver runs an agent harness (Claude Code or core-agent) on
+// one scenario prompt with exactly one MCP server, kode-gopher, and
+// normalizes what it reports.
 //
 // A driver reports the final answer, cost, tokens and its own count of
 // tool calls. It does not need to capture tool inputs and outputs: the
@@ -40,7 +40,7 @@ import (
 // source the agent gets.
 type MCPServer struct {
 	// Name the agent sees the server as; Claude Code names its tools
-	// mcp__<Name>__<tool>.
+	// mcp__<Name>__<tool>, core-agent <Name>_<tool>.
 	Name    string
 	Command string
 	Args    []string
@@ -87,9 +87,12 @@ type Result struct {
 	// CostKnown is false when the harness never reported a cost (killed,
 	// crashed); the budget then charges the run its full reservation.
 	CostKnown bool
-	Usage     corpus.Usage
-	ToolUses  []ToolUse
-	Duration  time.Duration
+	// Provider is the model API the harness used ("vertex",
+	// "anthropic-vertex", "anthropic", ...).
+	Provider string
+	Usage    corpus.Usage
+	ToolUses []ToolUse
+	Duration time.Duration
 }
 
 // Driver runs agents of one harness.
@@ -104,14 +107,25 @@ type Driver interface {
 	Run(ctx context.Context, req Request) (Result, error)
 }
 
+// Known reports whether name is a driver New knows (aliases included).
+func Known(name string) bool {
+	switch name {
+	case "claude", "claude-code", "core-agent":
+		return true
+	}
+	return false
+}
+
 // New returns the named driver. binary overrides the harness binary
 // ("" = find it on PATH).
 func New(name, binary string) (Driver, error) {
 	switch name {
-	case "claude":
+	case "claude", "claude-code":
 		return NewClaude(binary), nil
+	case "core-agent":
+		return NewCoreAgent(binary), nil
 	default:
-		return nil, fmt.Errorf("unknown driver %q (have: claude)", name)
+		return nil, fmt.Errorf("unknown driver %q (have: claude, core-agent)", name)
 	}
 }
 

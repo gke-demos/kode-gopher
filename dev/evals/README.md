@@ -33,7 +33,8 @@ dev/evals/kind/up.sh
 #    unless you pass --kode-gopher.
 go build -o bin/kode-eval ./dev/evals/cmd/kode-eval
 bin/kode-eval list
-bin/kode-eval run --models sonnet,haiku --reps 1 --judge-model haiku --budget 5
+bin/kode-eval run --driver claude,core-agent --models claude-sonnet-5-5,claude-haiku-4-5 \
+  --judge-model claude-haiku-4-5 --budget 5
 
 # 3. Analyze one or more corpora.
 bin/kode-eval analyze .evals/runs/<timestamp> > analysis.md
@@ -48,13 +49,20 @@ Use `bin/kode-eval run -h` to see all flags. The most-used ones:
 |---|---|---|
 | `--set` | `k8s` | `k8s` (the kind cluster) or `gcp` (a live project, opt-in) |
 | `--only` | whole set | comma-separated scenario ids |
-| `--models` | `sonnet` | comma-separated, as the harness names them |
-| `--reps` | 1 | runs per scenario and model |
+| `--driver` | `claude` | comma-separated harnesses: `claude` (Claude Code), `core-agent` |
+| `--models` | `claude-sonnet-5-5` | comma-separated model ids, each run on every driver; `driver:model` runs on one driver only, e.g. `core-agent:gemini-4-hydrogen` |
+| `--reps` | 1 | runs per scenario, driver and model |
+| `--claude-bin` / `--core-agent-bin` | on `PATH` | harness binaries; `CORE_AGENT_BIN` also sets core-agent's |
 | `--parallel` | 3 | concurrent runs; keep it at or below the warm pool (`WARM` in `up.sh`) |
 | `--budget` / `--run-budget` | 10 / 1.5 | total and per-run USD caps (see [Budget](#budget)) |
 | `--judge-model` | off | LLM judge; without it, grading is deterministic only |
 | `--timeout` | 15m | per-run wall clock |
 | `--out` | `.evals/runs/<UTC timestamp>` | output dir; must not already hold a corpus |
+
+Use full model ids rather than Claude Code's `sonnet`/`haiku` aliases:
+core-agent doesn't know the aliases, and Claude Code resolves them through
+the operator's environment (`ANTHROPIC_DEFAULT_SONNET_MODEL`), so the same
+alias could mean different models on the two drivers.
 
 Requirements: docker, kind, kubectl, go, and the `claude` CLI with
 credentials that work from an empty config dir: Vertex
@@ -163,9 +171,10 @@ Removing or renaming one bumps the version.
 
 | Field | Meaning |
 |---|---|
-| `run_id` | `<scenario>.<model>.r<rep>` |
+| `run_id` | `<scenario>.<driver>.<model>.r<rep>` |
 | `scenario`, `set`, `tags` | from the scenario |
-| `driver`, `driver_version` | harness name and `--version` |
+| `driver`, `driver_version` | harness name (`claude`, `core-agent`) and `--version` |
+| `provider` | model API: `anthropic-vertex`, `vertex` (Gemini), `anthropic`, `bedrock` |
 | `model`, `model_resolved` | as requested, and as the harness reported it |
 | `rep` | 1-based |
 | `kode_gopher` | `kode-gopher version` of the server under test (+ commit when built from the tree) |
@@ -173,8 +182,8 @@ Removing or renaming one bumps the version.
 | `status` | `ok`, `error`, `timeout`, `budget` (hit the per-run cap), `setup_failed`, `skipped_budget` |
 | `error` | why, when not `ok` |
 | `answer` | the final answer |
-| `turns`, `cost_usd`, `usage` | from the harness; `usage` has input, output, cache-read and cache-write tokens. `cost_unknown` is set when the harness never reported a cost (killed, crashed): `cost_usd` is then a lower bound |
-| `tool_calls`, `tool_calls_by_name`, `denied_calls` | the harness's own count |
+| `turns`, `cost_usd`, `usage` | from the harness; `usage` has input (uncached), output, cache-read and cache-write tokens, plus `reasoning_tokens` where the harness reports thinking apart from output (Gemini through core-agent). `cost_unknown` is set when the harness never reported a cost (killed, crashed): `cost_usd` is then a lower bound |
+| `tool_calls`, `tool_calls_by_name`, `denied_calls` | the harness's own count, by bare tool name (`execute_go_code`), whatever prefix the harness uses |
 | `exec` | from the capture: `calls`, `ok`, `build_errors`, `run_errors`, `tool_errors`, `tidied`, `repaired`, `snippets` (distinct programs), `first_ok_seq` |
 | `grade` | see [Grading](#grading) |
 
@@ -182,7 +191,7 @@ Removing or renaming one bumps the version.
 
 | Field | Meaning |
 |---|---|
-| `run_id`, `scenario`, `model` | join keys |
+| `run_id`, `scenario`, `driver`, `model` | join keys |
 | `seq` | order the client sent the call, from 1, across all tools |
 | `tool` | `execute_go_code`, `lookup_package_docs`, `gcp_auth_status` |
 | `started_at`, `latency_ms` | request to response at the MCP boundary, including a session's sandbox claim on its first call |
@@ -206,6 +215,11 @@ Removing or renaming one bumps the version.
 | `result_bytes`, `stdout_bytes`, `stderr_bytes` | sizes |
 | `capture_status`, `stage` | from kode-gopher's debug record of the call |
 | `attempt`, `retry_of` | `attempt` is n for the n-th call in an unbroken streak of failures (1 after a success); `retry_of` is the failed call it follows |
+| `exec_index` | n for the run's n-th `execute_go_code` call (`seq` counts every tool) |
+| `exit_zero_error` | the program ran and exited 0, yet kode-gopher reported an error because its `result.json` was unusable or had no `kind` (e.g. raw JSON without the `{kind, value}` envelope). A snippet returning an error on purpose (kind `error`) is not counted |
+
+Calls come from the tap and kode-gopher's capture, not from the harness,
+so they have the same shape for every driver.
 
 ## Scenarios
 
@@ -288,13 +302,14 @@ and always for the gcp set.
 
 ## Budget
 
-`--run-budget` is passed to the harness (`claude --max-budget-usd`).
+`--run-budget` is passed to the harness (`claude --max-budget-usd`,
+`core-agent --max-session-cost-usd`; 0 turns both off).
 `--budget` caps the whole eval: a run starts only if its per-run cap, plus
 `--judge-reserve` when the judge is on, fits beside what's already spent
 and what in-flight runs have reserved. Runs that don't fit are recorded as
 `skipped_budget`. A run that waits for room starts when an in-flight run
 settles. Claude Code checks its cap between turns, so a run can overshoot
-by up to one turn. A run that never reported a cost (killed at its
+by up to one turn; core-agent cuts the turn in flight (status `budget`). A run that never reported a cost (killed at its
 timeout, crashed) is charged its full per-run cap (`cost_unknown` in the
 corpus), and a judge attempt that reported no cost is charged its share
 of the judge reserve, even when a retry succeeds.
@@ -308,9 +323,13 @@ The request carries the model, system prompt, prompt, the one MCP server
 to register (command, args, env), a working directory, a transcript path,
 a budget and a timeout. A driver reports only the answer, status, cost,
 tokens and its own tool-call count. The tap captures tool traffic. To add
-core-agent or a Gemini harness, implement `Driver` (start with
-`driver/claude.go`), register it in `driver.New`, and add a transcript
-parser test.
+a harness, implement `Driver`, register it in `driver.New`, and add a
+transcript parser test.
+
+| Driver | How it runs |
+|---|---|
+| `claude` | `claude -p … --output-format stream-json`, empty `CLAUDE_CONFIG_DIR`, `--tools ""`, only `mcp__kodegopher` allowed, `--permission-mode dontAsk`, `--strict-mcp-config`, `--max-budget-usd` |
+| `core-agent` | `core-agent -p … -c <run>/core-agent/config.json`, as k8s-lookout's triage eval runs it: HOME and cwd are empty scratch dirs, every built-in tool disabled, permission mode `allow` with only `mcp:kodegopher_*` allowed, MCP digesting, agentic tools, background agents, checkpoints, the watchdog and session titles off, `--max-session-cost-usd`, `max_wallclock_seconds` from `--timeout` (killed a minute later as a backstop). The provider follows the model: `gemini-*` on `vertex`, anything else on `anthropic-vertex`; `CORE_AGENT_PROVIDER` pins one. Model calls use Google ADC (the operator's `~/.config/gcloud` file, named explicitly since HOME is empty), project from `ANTHROPIC_VERTEX_PROJECT_ID`, location from `CLOUD_ML_REGION` (default `global`, where Gemini 4 models are served). Tools appear as `kodegopher_<tool>`. With every built-in disabled its prompt is a little smaller than Claude Code's (about 6–9k prompt tokens a turn against 8–14k in the first baseline). |
 
 ## Analyzer
 
@@ -321,7 +340,9 @@ runs. Build-failure categories are recomputed from the stored excerpts
 too. Run ids repeat across evals, so with several directories each run id
 is prefixed with `<n>-<dir name>/`. It reports:
 
-- an overview and per-scenario pass rates
+- an overview, per-scenario pass rates, and a table per driver and model
+  (pass rate, agent cost, turns, exec calls, build errors, output tokens,
+  duration)
 - failures by kind, with an example
 - retries
 - imports

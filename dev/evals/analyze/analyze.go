@@ -76,6 +76,7 @@ type Report struct {
 	Gkeutil      GkeutilUsage  `json:"gkeutil"`
 	Retries      RetryStats    `json:"retries"`
 	Scenarios    []ScenarioRow `json:"scenarios"`
+	Arms         []ArmRow      `json:"arms"`
 }
 
 // Overview totals the corpus.
@@ -147,6 +148,25 @@ type ScenarioRow struct {
 	Calls   float64 `json:"mean_exec_calls"`
 }
 
+// ArmRow is one driver and model's totals over the runs that started.
+type ArmRow struct {
+	Driver string `json:"driver"`
+	Model  string `json:"model"`
+	Runs   int    `json:"runs"`
+	NotRun int    `json:"not_run"`
+	Passed int    `json:"passed"`
+	// CostUSD is the agents' cost, judge excluded.
+	CostUSD     float64 `json:"cost_usd"`
+	MeanTurns   float64 `json:"mean_turns"`
+	MeanExec    float64 `json:"mean_exec_calls"`
+	ExecCalls   int     `json:"exec_calls"`
+	ExecOK      int     `json:"exec_ok"`
+	BuildErrors int     `json:"build_errors"`
+	// MeanOutputTokens includes reasoning tokens reported apart.
+	MeanOutputTokens float64 `json:"mean_output_tokens"`
+	MedianDurationS  float64 `json:"median_duration_s"`
+}
+
 // program is one distinct (run, source) pair.
 type program struct {
 	run   string
@@ -174,6 +194,7 @@ func Analyze(runs []corpus.Run, calls []corpus.Call, opts Options) *Report {
 	r.Gkeutil = gkeutil(progs, calls)
 	r.Retries = retries(calls)
 	r.Scenarios = scenarios(runs)
+	r.Arms = arms(runs)
 	r.Overview.Withheld = r.withholdSecrets()
 	return r
 }
@@ -547,6 +568,54 @@ func scenarios(runs []corpus.Run) []ScenarioRow {
 		out = append(out, *row)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Scenario < out[j].Scenario })
+	return out
+}
+
+func arms(runs []corpus.Run) []ArmRow {
+	type acc struct {
+		row        ArmRow
+		turns, out int64
+		durations  []int64
+	}
+	by := map[string]*acc{}
+	var keys []string
+	for _, r := range runs {
+		k := r.Driver + "\x00" + r.Model
+		a := by[k]
+		if a == nil {
+			a = &acc{row: ArmRow{Driver: r.Driver, Model: r.Model}}
+			by[k] = a
+			keys = append(keys, k)
+		}
+		if r.Status == corpus.StatusSetupFailed || r.Status == corpus.StatusSkippedBudget {
+			a.row.NotRun++
+			continue
+		}
+		a.row.Runs++
+		if r.Grade.Passed {
+			a.row.Passed++
+		}
+		a.row.CostUSD += r.CostUSD
+		a.row.ExecCalls += r.Exec.Calls
+		a.row.ExecOK += r.Exec.OK
+		a.row.BuildErrors += r.Exec.BuildErrors
+		a.turns += int64(r.Turns)
+		a.out += r.Usage.OutputTokens + r.Usage.ReasoningTokens
+		a.durations = append(a.durations, int64(r.DurationS*10))
+	}
+	sort.Strings(keys)
+	out := make([]ArmRow, 0, len(keys))
+	for _, k := range keys {
+		a := by[k]
+		if n := float64(a.row.Runs); n > 0 {
+			a.row.MeanTurns = math.Round(float64(a.turns)/n*10) / 10
+			a.row.MeanExec = math.Round(float64(a.row.ExecCalls)/n*10) / 10
+			a.row.MeanOutputTokens = math.Round(float64(a.out) / n)
+			a.row.MedianDurationS = float64(median(a.durations)) / 10
+		}
+		a.row.CostUSD = math.Round(a.row.CostUSD*1000) / 1000
+		out = append(out, a.row)
+	}
 	return out
 }
 

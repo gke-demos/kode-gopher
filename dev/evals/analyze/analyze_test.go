@@ -313,3 +313,20 @@ func TestWithholdSecrets(t *testing.T) {
 		t.Errorf("report = %+v / %+v", r.Failures, r.Windows)
 	}
 }
+
+func TestArms(t *testing.T) {
+	runs := []corpus.Run{
+		{RunID: "a", Driver: "claude", Model: "m", Status: corpus.StatusOK, CostUSD: 0.1, Turns: 4, DurationS: 30,
+			Usage: corpus.Usage{OutputTokens: 100}, Exec: corpus.ExecStats{Calls: 2, OK: 1, BuildErrors: 1}, Grade: corpus.Grade{Passed: true}},
+		{RunID: "b", Driver: "core-agent", Model: "m", Status: corpus.StatusOK, CostUSD: 0.3, Turns: 6, DurationS: 50,
+			Usage: corpus.Usage{OutputTokens: 100, ReasoningTokens: 50}, Exec: corpus.ExecStats{Calls: 3, OK: 3}},
+		{RunID: "c", Driver: "core-agent", Model: "m", Status: corpus.StatusSetupFailed},
+	}
+	got := arms(runs)
+	if len(got) != 2 || got[0].Driver != "claude" || got[0].Passed != 1 || got[0].BuildErrors != 1 {
+		t.Fatalf("arms = %+v", got)
+	}
+	if c := got[1]; c.Runs != 1 || c.NotRun != 1 || c.MeanOutputTokens != 150 || c.MeanExec != 3 || c.MedianDurationS != 50 {
+		t.Errorf("core-agent row = %+v", c)
+	}
+}

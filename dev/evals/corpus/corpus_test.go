@@ -110,6 +110,7 @@ func TestFromTapOutcomes(t *testing.T) {
 		kind        string
 		excerptHas  string
 		wantNoFiles bool
+		exitZero    bool
 	}{
 		{
 			name: "build error",
@@ -128,6 +129,14 @@ func TestFromTapOutcomes(t *testing.T) {
 			rec: tap.Record{Tool: ExecTool, Arguments: args, Result: execResult(t, mcp.ExecuteGoCodeOutput{
 				Phase: "run", ExitCode: 0, Result: &mcp.Result{Kind: "error", Message: `secrets is forbidden: User "x" cannot list`}}, true)},
 			outcome: OutcomeRunError, kind: "run:forbidden", excerptHas: "forbidden",
+		},
+		{
+			// A program that ran fine but wrote result.json without the
+			// {kind, value} envelope: kode-gopher's exit-0-as-error case.
+			name: "exit 0 reported as an error",
+			rec: tap.Record{Tool: ExecTool, Arguments: args, Result: execResult(t, mcp.ExecuteGoCodeOutput{
+				Phase: "run", ExitCode: 0, Result: &mcp.Result{Message: "result.json: missing kind"}}, true)},
+			outcome: OutcomeRunError, kind: "run:error", exitZero: true,
 		},
 		{
 			name: "nil panic",
@@ -172,6 +181,9 @@ func TestFromTapOutcomes(t *testing.T) {
 			}
 			if !strings.Contains(c.ErrorExcerpt, tt.excerptHas) {
 				t.Errorf("excerpt %q lacks %q", c.ErrorExcerpt, tt.excerptHas)
+			}
+			if c.ExitZeroError != tt.exitZero {
+				t.Errorf("exit_zero_error = %v, want %v", c.ExitZeroError, tt.exitZero)
 			}
 			if tt.wantNoFiles && (c.Files != nil || string(c.Arguments) == "") {
 				t.Errorf("non-exec call: files %v, arguments %s", c.Files, c.Arguments)

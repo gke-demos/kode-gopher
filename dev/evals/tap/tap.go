@@ -34,7 +34,10 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -232,17 +235,56 @@ func ReadRecords(r io.Reader) ([]Record, error) {
 // complete (the server exited and unanswered calls were flushed).
 func DoneMarker(logPath string) string { return logPath + ".done" }
 
-// WaitDone waits up to timeout for the tap writing logPath to finish.
-// It reports whether the marker appeared.
-func WaitDone(logPath string, timeout time.Duration) bool {
+// PIDFile is the file the tap writing logPath records its process id in,
+// so a waiter can tell a tap that is still finishing from one its client
+// killed outright.
+func PIDFile(logPath string) string { return logPath + ".pid" }
+
+// Wait is how a wait for the tap ended.
+type Wait int
+
+const (
+	// Done: the tap finished and its log is complete.
+	Done Wait = iota
+	// Gone: the tap died without finishing (killed by its client). Its log
+	// holds every answered call; calls in flight at the kill are missing.
+	Gone
+	// TimedOut: the tap is still running, or never recorded its pid.
+	TimedOut
+)
+
+// WaitDone waits up to timeout for the tap writing logPath to finish, and
+// returns early once it has died without finishing.
+func WaitDone(logPath string, timeout time.Duration) Wait {
 	deadline := time.Now().Add(timeout)
 	for {
 		if _, err := os.Stat(DoneMarker(logPath)); err == nil {
-			return true
+			return Done
+		}
+		if exited(PIDFile(logPath)) {
+			// It may have finished between the two checks.
+			if _, err := os.Stat(DoneMarker(logPath)); err == nil {
+				return Done
+			}
+			return Gone
 		}
 		if time.Now().After(deadline) {
-			return false
+			return TimedOut
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// exited reports whether the process named in pidFile no longer exists.
+// A missing or unreadable file reports false: no evidence either way.
+func exited(pidFile string) bool {
+	b, err := os.ReadFile(pidFile) // #nosec G304 -- a path the runner built
+	if err != nil {
+		return false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		return false
+	}
+	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }

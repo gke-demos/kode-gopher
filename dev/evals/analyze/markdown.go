@@ -41,6 +41,21 @@ func (r *Report) Markdown() string {
 		fmt.Fprintf(&b, "| %s | %d | %d | %d | $%.3f | %.1f |\n", s.Scenario, s.Runs, s.Passed, s.NotRun, s.CostUSD, s.Calls)
 	}
 
+	section(&b, "By driver and model")
+	b.WriteString("| driver | model | runs | passed | not run | agent cost | cost/run | turns | exec calls/run | exec ok | build errors | output tokens/run | median s |\n" +
+		"|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	for _, a := range r.Arms {
+		perRun, okPct := 0.0, 0.0
+		if a.Runs > 0 {
+			perRun = a.CostUSD / float64(a.Runs)
+		}
+		if a.ExecCalls > 0 {
+			okPct = 100 * float64(a.ExecOK) / float64(a.ExecCalls)
+		}
+		fmt.Fprintf(&b, "| %s | %s | %d | %d | %d | $%.3f | $%.3f | %.1f | %.1f | %.0f%% | %d | %.0f | %.1f |\n", a.Driver, a.Model, a.Runs,
+			a.Passed, a.NotRun, a.CostUSD, perRun, a.MeanTurns, a.MeanExec, okPct, a.BuildErrors, a.MeanOutputTokens, a.MedianDurationS)
+	}
+
 	section(&b, "Failures by kind")
 	countTable(&b, r.Failures, "kind", "calls", true)
 

@@ -23,6 +23,8 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -35,7 +37,8 @@ const clientGrace = 2 * time.Second
 // cmdTap runs an MCP server as a child, forwarding stdio unchanged and
 // recording tools/call traffic to --log. It exits with the child's code.
 // After the log is complete it creates <log>.done, which the runner
-// waits for before reading the log.
+// waits for before reading the log; <log>.pid tells the runner whether a
+// tap without a marker is still finishing or was killed.
 func cmdTap(args []string) int {
 	fs := flag.NewFlagSet("tap", flag.ContinueOnError)
 	logPath := fs.String("log", "", "JSONL file to write tool-call records to, truncated first (required)")
@@ -51,12 +54,17 @@ func cmdTap(args []string) int {
 	// tap down with SIGPIPE before it has written its log.
 	signal.Ignore(syscall.SIGPIPE)
 	_ = os.Remove(tap.DoneMarker(*logPath))
+	if err := os.WriteFile(tap.PIDFile(*logPath), []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "kode-eval tap:", err)
+	}
 	logFile, err := os.OpenFile(*logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600) // #nosec G304 -- the operator's (the runner's) path
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "kode-eval tap:", err)
 		return 1
 	}
 	rec := tap.NewRecorder(logFile)
+	var once sync.Once
+	finish := func() { once.Do(func() { finishLog(rec, logFile, *logPath) }) }
 
 	cmd := exec.Command(rest[0], rest[1:]...) // #nosec G204 -- the operator's MCP server command
 	cmd.Stderr = os.Stderr
@@ -74,12 +82,17 @@ func cmdTap(args []string) int {
 		fmt.Fprintln(os.Stderr, "kode-eval tap:", err)
 		return 1
 	}
-	// Pass termination on, so the server closes its sandbox claim.
+	// Pass termination on, so the server closes its sandbox claim, and
+	// finish the log at once: a client that signals tends to follow up
+	// with SIGKILL (Claude Code does), which would lose the calls still
+	// in flight and the done marker. A response arriving afterwards is
+	// dropped; its call is already logged as unanswered.
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
 	go func() {
 		for s := range sigs {
 			_ = cmd.Process.Signal(s)
+			finish()
 		}
 	}()
 	clientDone := make(chan struct{})
@@ -98,16 +111,7 @@ func cmdTap(args []string) int {
 	case <-clientDone:
 	case <-time.After(clientGrace):
 	}
-	rec.Flush()
-	if err := rec.Err(); err != nil {
-		fmt.Fprintln(os.Stderr, "kode-eval tap: writing log:", err)
-	}
-	if err := logFile.Close(); err != nil {
-		fmt.Fprintln(os.Stderr, "kode-eval tap: closing log:", err)
-	}
-	if err := os.WriteFile(tap.DoneMarker(*logPath), nil, 0o600); err != nil {
-		fmt.Fprintln(os.Stderr, "kode-eval tap:", err)
-	}
+	finish()
 	var exit *exec.ExitError
 	if errors.As(waitErr, &exit) {
 		return exit.ExitCode()
@@ -116,4 +120,20 @@ func cmdTap(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// finishLog writes the unanswered calls, closes the log and creates the
+// done marker. Records reaching the recorder later have nowhere to go:
+// pending calls were flushed, and a write to the closed file fails.
+func finishLog(rec *tap.Recorder, logFile *os.File, logPath string) {
+	rec.Flush()
+	if err := rec.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "kode-eval tap: writing log:", err)
+	}
+	if err := logFile.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, "kode-eval tap: closing log:", err)
+	}
+	if err := os.WriteFile(tap.DoneMarker(logPath), nil, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "kode-eval tap:", err)
+	}
 }

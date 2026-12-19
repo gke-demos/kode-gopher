@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -54,7 +55,7 @@ func startTapWith(t *testing.T, logPath, script string) *exec.Cmd {
 
 func readLog(t *testing.T, logPath string) []tap.Record {
 	t.Helper()
-	if !tap.WaitDone(logPath, 5e9) {
+	if tap.WaitDone(logPath, 5e9) != tap.Done {
 		t.Fatal("no done marker")
 	}
 	f, err := os.Open(logPath)
@@ -147,5 +148,71 @@ func TestTapServerGone(t *testing.T) {
 	recs := readLog(t, logPath)
 	if len(recs) != 1 || !recs[0].NoResponse {
 		t.Errorf("records = %+v", recs)
+	}
+}
+
+// TestTapSignalThenKill: the client sends SIGTERM with a call in flight
+// and SIGKILLs the tap soon after, as Claude Code does. The call must be
+// in the log, as unanswered, with the done marker written.
+func TestTapSignalThenKill(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "tap.jsonl")
+	// The server ignores SIGTERM and never answers.
+	cmd := startTapWith(t, logPath, "trap '' TERM; read line; sleep 3")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdin.Write([]byte(request)); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // the request reaches the recorder
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	if tap.WaitDone(logPath, 5*time.Second) != tap.Done {
+		t.Fatal("no done marker after SIGTERM")
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	recs := readLog(t, logPath)
+	if len(recs) != 1 || !recs[0].NoResponse || recs[0].Tool != "execute_go_code" {
+		t.Errorf("records = %+v", recs)
+	}
+}
+
+// TestWaitDoneGone: a tap killed outright leaves no marker; WaitDone must
+// see that its pid is gone and return without waiting out the timeout.
+func TestWaitDoneGone(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "tap.jsonl")
+	cmd := startTapWith(t, logPath, "read line; sleep 3")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 50; i++ { // the pid file is written at start
+		if _, err := os.Stat(tap.PIDFile(logPath)); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if got := tap.WaitDone(logPath, 300*time.Millisecond); got != tap.TimedOut {
+		t.Fatalf("running tap: WaitDone = %v, want TimedOut", got)
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	start := time.Now()
+	if got := tap.WaitDone(logPath, 10*time.Second); got != tap.Gone {
+		t.Fatalf("killed tap: WaitDone = %v, want Gone", got)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("WaitDone took %s for a dead tap", d)
 	}
 }
