@@ -199,9 +199,18 @@ Environment: ` + "`$GOOGLE_CLOUD_PROJECT`" + ` may be set; prefer it to hard-cod
 
 The sandbox has no Kubernetes service-account token, so ` + "`rest.InClusterConfig()`" + ` fails, and the cluster's internal addresses (API server, cluster Services) are blocked. Reach every GKE cluster, including the one the sandbox runs in, through Google's API with the snippet's Google credentials: call ` + "`gkeutil.DialClientset(ctx, project, location, cluster)`" + ` (or ` + "`gkeutil.DialRESTConfig`" + `) from ` + "`github.com/gke-demos/kode-gopher/sdk/gkeutil`" + `, which resolves the cluster via ` + "`container/apiv1`" + `, prefers ` + "`c.ControlPlaneEndpointsConfig.DnsEndpointConfig.Endpoint`" + ` (with IP+CA fallback when external DNS traffic is disabled), and wraps ` + "`google.DefaultTokenSource`" + ` as ` + "`rest.Config.WrapTransport`" + `. What the snippet may do in the cluster is whatever Kubernetes RBAC grants the credentials' Google identity.
 
+## Helpers in ` + "`sdk/gkeutil`" + `
+
+` + "`github.com/gke-demos/kode-gopher/sdk/gkeutil`" + ` is kode-gopher's own helper package, prewarmed like the rest; ` + "`lookup_package_docs`" + ` shows its ` + "`go doc`" + `. Use it instead of writing these yourself:
+
+- **Summarize pods:** ` + "`gkeutil.ScrubPodList(podList, onlyAbnormal)`" + ` returns a ` + "`[]PodSummary`" + `: phase, node, ready ` + "`n/m`" + `, restarts, the pod's main reason (` + "`CrashLoopBackOff`" + `, ` + "`Unschedulable`" + `, ...) with its message cut to 200 bytes, and each container's image, current state and ` + "`env`" + ` references (` + "`EnvSources`" + `: Secret and ConfigMap keys and redacted literals; no ` + "`envFrom`" + `). With ` + "`onlyAbnormal`" + `, healthy pods (Running with every container ready, or Succeeded) with no restarts are left out. For anything else, read the Pod: the rest of its spec, labels and owners, and a waiting container's previous exit (` + "`pod.Status.ContainerStatuses[i].LastTerminationState.Terminated`" + `, a pointer to nil-check, with ` + "`Reason`" + ` and ` + "`ExitCode`" + `).
+- **Return a Kubernetes object:** ` + "`m, err := gkeutil.ScrubObject(obj)`" + ` returns a ` + "`map[string]any`" + ` without ` + "`managedFields`" + `, last-applied annotations or node image lists, and with secret values redacted. ` + "`ScrubPod`" + ` and ` + "`ScrubNode`" + ` return typed copies without ` + "`managedFields`" + ` or last-applied annotations; ` + "`ScrubPod`" + ` also redacts env values and credential flags, and ` + "`ScrubNode`" + ` drops image and volume lists. The rest of spec and status stays, so project large lists yourself.
+- **Many log lines:** ` + "`gkeutil.ClusterLogs(lines, maxTemplates)`" + ` collapses them into counted Drain ` + "`<*>`" + ` templates, most severe first; ` + "`NewDrainer`" + ` does the same incrementally and counts sources (pods). Fetch logs with ` + "`raw, err := cs.CoreV1().Pods(ns).GetLogs(podName, &corev1.PodLogOptions{Container: c, TailLines: &n}).DoRaw(ctx)`" + `, with ` + "`n`" + ` an ` + "`int64`" + ` (` + "`Previous: true`" + ` for the last crashed run), and pass ` + "`[]string{string(raw)}`" + `: it splits lines itself.
+- **Reach a GKE cluster:** ` + "`cs, info, err := gkeutil.DialClientset(ctx, project, location, cluster)`" + `, described under Kubernetes API access. It uses Google credentials only, never an in-cluster service-account token.
+
 ## Keeping results small
 
-` + "`result.value`" + ` (or ` + "`/app/.kode-gopher/result.json`" + `) is capped at 256 KiB; anything larger is dropped with a warning. Filter, aggregate, and project API responses inside ` + "`run(ctx)`" + ` into small structs, maps, or slices carrying only the fields needed to answer the question. Avoid returning raw Google Cloud protobuf structs (such as ` + "`*containerpb.Cluster`" + `) or full Kubernetes list objects (` + "`*corev1.PodList`" + `, whose ` + "`metadata.managedFields`" + ` and ` + "`last-applied-configuration`" + ` annotations routinely exceed 256 KiB) verbatim; for Kubernetes objects and noisy log streams, ` + "`gkeutil.ScrubPodList`" + ` / ` + "`ScrubPod`" + ` / ` + "`ScrubNode`" + ` / ` + "`ScrubObject`" + ` strip bloat and redact secret values, and ` + "`gkeutil.ClusterLogs`" + ` clusters logs into Drain ` + "`<*>`" + ` templates.
+` + "`result.value`" + ` (or ` + "`/app/.kode-gopher/result.json`" + `) is capped at 256 KiB; anything larger is dropped with a warning. Filter, aggregate, and project API responses inside ` + "`run(ctx)`" + ` into small structs, maps, or slices carrying only the fields needed to answer the question. Avoid returning raw Google Cloud protobuf structs (such as ` + "`*containerpb.Cluster`" + `) or full Kubernetes list objects (` + "`*corev1.PodList`" + `, whose ` + "`metadata.managedFields`" + ` and ` + "`last-applied-configuration`" + ` annotations routinely exceed 256 KiB) verbatim; for pods, objects and logs, use the ` + "`gkeutil`" + ` helpers above.
 
 ## Failure surfaces and image attachments
 
@@ -245,6 +254,12 @@ const ExecuteGoCodeDescription = ` + "`" + `Build and run Go code in a sandboxed
 
 {{.PackageBlock}}
 
+Helpers in github.com/gke-demos/kode-gopher/sdk/gkeutil (go doc via lookup_package_docs); prefer them to hand-rolled code:
+- gkeutil.ScrubPodList(podList, onlyAbnormal) returns []PodSummary: phase, node, ready n/m, restarts, main reason (CrashLoopBackOff, Unschedulable, ...), each container's image and current state. For other spec fields, labels, owners or a waiting container's previous exit, read the Pod (pod.Status.ContainerStatuses[i].LastTerminationState.Terminated; nil-check it).
+- m, err := gkeutil.ScrubObject(obj): one object without managedFields or last-applied annotations, secret values redacted.
+- gkeutil.ClusterLogs([]string{string(raw)}, maxTemplates): counted <*> templates, most severe first, from raw, err := cs.CoreV1().Pods(ns).GetLogs(podName, &corev1.PodLogOptions{TailLines: &n}).DoRaw(ctx), n an int64 (Previous: true for the last crashed run).
+- cs, info, err := gkeutil.DialClientset(ctx, project, location, cluster) reaches a GKE cluster, the sandbox's own included, through Google's API with Google credentials only, never an in-cluster service-account token.
+
 The snippet's go.mod is inherited from the prewarm lockfile so builds cache-hit at steady state (~5 s). Other packages in the same modules (the *pb request types, cloud.google.com/go/logging, iterator) are compiled too; a package from any other module is resolved on demand via go mod tidy (slower; may re-tidy shared transitives and cache-miss).
 
 Two input modes. Provide EXACTLY ONE:
@@ -257,7 +272,7 @@ Session scratch: before each call, /app is wiped EXCEPT /app/persist ('persist/'
 
 Google Cloud calls authenticate automatically with Application Default Credentials, so cloud.google.com/go/* clients need no credential options. The identity depends on the deployment (the local developer, the signed-in user, the server's Workload Identity, or a service account); call gcp_auth_status to see it and its project. GOOGLE_CLOUD_PROJECT may be set; if it's empty, use gcp_auth_status's project_id.
 
-Structured results are capped at 256 KiB (larger payloads are dropped with a warning). Filter, aggregate, and project API responses inside run(ctx) into small structs or slices rather than returning raw *pb structs or full Kubernetes objects (such as corev1.PodList with metadata.managedFields) verbatim; sdk/gkeutil provides DialClientset, ScrubPodList/ScrubObject, and ClusterLogs for GKE clusters and logs.
+Structured results are capped at 256 KiB (larger payloads are dropped with a warning). Filter, aggregate, and project API responses inside run(ctx) into small structs or slices rather than returning raw *pb structs or full Kubernetes objects (such as corev1.PodList with metadata.managedFields) verbatim.
 
 If every compiler error is in a root file and is an unused import or a missing well-known package qualifier (fmt, strings, corev1, metav1, ...), kode-gopher blanks the unused ones (_ "path") or adds the missing ones, builds again, and lists each change in warnings; line numbers stay the same. Errors in helper packages you fix yourself.
 

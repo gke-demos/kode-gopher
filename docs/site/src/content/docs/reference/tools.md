@@ -35,6 +35,12 @@ Build and run Go code in a sandboxed Kubernetes pod (gVisor-isolated on GKE, run
   k8s.io/client-go/dynamic
   k8s.io/client-go/tools/watch
 
+Helpers in github.com/gke-demos/kode-gopher/sdk/gkeutil (go doc via lookup_package_docs); prefer them to hand-rolled code:
+- gkeutil.ScrubPodList(podList, onlyAbnormal) returns []PodSummary: phase, node, ready n/m, restarts, main reason (CrashLoopBackOff, Unschedulable, ...), each container's image and current state. For other spec fields, labels, owners or a waiting container's previous exit, read the Pod (pod.Status.ContainerStatuses[i].LastTerminationState.Terminated; nil-check it).
+- m, err := gkeutil.ScrubObject(obj): one object without managedFields or last-applied annotations, secret values redacted.
+- gkeutil.ClusterLogs([]string{string(raw)}, maxTemplates): counted <*> templates, most severe first, from raw, err := cs.CoreV1().Pods(ns).GetLogs(podName, &corev1.PodLogOptions{TailLines: &n}).DoRaw(ctx), n an int64 (Previous: true for the last crashed run).
+- cs, info, err := gkeutil.DialClientset(ctx, project, location, cluster) reaches a GKE cluster, the sandbox's own included, through Google's API with Google credentials only, never an in-cluster service-account token.
+
 The snippet's go.mod is inherited from the prewarm lockfile so builds cache-hit at steady state (~5 s). Other packages in the same modules (the *pb request types, cloud.google.com/go/logging, iterator) are compiled too; a package from any other module is resolved on demand via go mod tidy (slower; may re-tidy shared transitives and cache-miss).
 
 Two input modes. Provide EXACTLY ONE:
@@ -47,7 +53,7 @@ Session scratch: before each call, /app is wiped EXCEPT /app/persist ('persist/'
 
 Google Cloud calls authenticate automatically with Application Default Credentials, so cloud.google.com/go/* clients need no credential options. The identity depends on the deployment (the local developer, the signed-in user, the server's Workload Identity, or a service account); call gcp_auth_status to see it and its project. GOOGLE_CLOUD_PROJECT may be set; if it's empty, use gcp_auth_status's project_id.
 
-Structured results are capped at 256 KiB (larger payloads are dropped with a warning). Filter, aggregate, and project API responses inside run(ctx) into small structs or slices rather than returning raw *pb structs or full Kubernetes objects (such as corev1.PodList with metadata.managedFields) verbatim; sdk/gkeutil provides DialClientset, ScrubPodList/ScrubObject, and ClusterLogs for GKE clusters and logs.
+Structured results are capped at 256 KiB (larger payloads are dropped with a warning). Filter, aggregate, and project API responses inside run(ctx) into small structs or slices rather than returning raw *pb structs or full Kubernetes objects (such as corev1.PodList with metadata.managedFields) verbatim.
 
 If every compiler error is in a root file and is an unused import or a missing well-known package qualifier (fmt, strings, corev1, metav1, ...), kode-gopher blanks the unused ones (_ "path") or adds the missing ones, builds again, and lists each change in warnings; line numbers stay the same. Errors in helper packages you fix yourself.
 
