@@ -2,9 +2,10 @@
 /bin/
 /kode-gopher
 
-# Smoketest scratch
+# Smoketest and eval scratch (dev/evals: kubeconfig, run corpora)
 /.smoke/
 /.e2e/
+/.evals/
 
 # Vendored deps (we use Go modules, not vendor)
 /vendor/

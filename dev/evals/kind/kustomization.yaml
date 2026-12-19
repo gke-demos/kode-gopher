@@ -1,0 +1,63 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# The eval's sandbox side on its kind cluster (up.sh applies it):
+# manifests/base in namespace kode-eval, plus a read-only identity for
+# snippets. kode-gopher's own template mounts no ServiceAccount token
+# (on GKE snippets reach clusters with Google credentials); on kind
+# there are none, so this overlay mounts the eval reader's token at the
+# standard path and rest.InClusterConfig() in a snippet authenticates
+# as kode-eval-reader. up.sh adds an egress rule for the API server,
+# whose address is only known once the cluster exists.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: kode-eval
+resources:
+  - namespace.yaml
+  - ../../../manifests/base
+  - reader.yaml
+patches:
+  - target:
+      kind: SandboxTemplate
+      name: go-runtime-template
+    patch: |-
+      # The reader's token, CA and namespace (a service-account-token
+      # Secret carries all three) at the in-cluster config path. The
+      # pod's own ServiceAccount token stays unmounted.
+      - op: add
+        path: /spec/podTemplate/spec/volumes
+        value:
+          - name: reader-token
+            secret:
+              secretName: kode-eval-reader-token
+      - op: add
+        path: /spec/podTemplate/spec/containers/0/volumeMounts
+        value:
+          - name: reader-token
+            mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+            readOnly: true
+      # Sandboxes run on the worker up.sh labels (the one node that
+      # holds the sandbox image); scenarios may label and taint others.
+      - op: add
+        path: /spec/podTemplate/spec/nodeSelector
+        value:
+          kode-eval/sandbox: "true"
+  - target:
+      kind: SandboxWarmPool
+      name: go-runtime-pool
+    patch: |-
+      # One warm sandbox per parallel run; up.sh's WARM overrides.
+      - op: replace
+        path: /spec/replicas
+        value: 3

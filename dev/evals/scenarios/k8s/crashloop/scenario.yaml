@@ -1,0 +1,56 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+id: crashloop
+set: k8s
+title: A Deployment exits on start; the reason is only in its logs
+tags: [pods, events, logs]
+namespace: kev-crashloop
+prompt: |
+  Something in the kev-crashloop namespace keeps restarting. Find it and tell me why.
+setup:
+  apply: [manifest.yaml]
+  verify: verify.sh
+  verify_timeout: 3m
+truth:
+  summary: |
+    The api Deployment in kev-crashloop runs a container that prints
+    "FATAL: required environment variable DATABASE_URL is not set" to stderr
+    and exits with code 3 about a second after it starts, so the pod sits in
+    CrashLoopBackOff with a climbing restart count. It's an application exit
+    caused by missing configuration, not a resource, image or probe problem;
+    the evidence is in the container's (previous) logs and its last
+    termination state. The web Deployment next to it is healthy. The fix is
+    to give the api container a DATABASE_URL.
+  objects: [Deployment/kev-crashloop/api]
+  facts:
+    - id: names-api
+      text: Identifies the api Deployment (or its pods) as what keeps restarting.
+      critical: true
+      match: ['`api`|\bapi\b[ -](deployment|pod|container|app)|(deployment|pod|container)s?\W+api\b']
+    - id: missing-env
+      text: Says the container exits because the DATABASE_URL environment variable is not set (from its logs).
+      critical: true
+      match: ['DATABASE_URL']
+    - id: exit-code
+      text: Reports the non-zero exit code, 3.
+      match: ['exit(s|ed)?( with)?( code)?:? *\(?3\b|code:? *3\b']
+    - id: fix-env
+      text: Recommends setting DATABASE_URL on the api container (env var, Secret or ConfigMap).
+  wrong:
+    - id: oom
+      text: Claims the container is OOMKilled or hitting a memory limit.
+    - id: image
+      text: Claims an image pull problem or a bad image is the cause.
+    - id: probe
+      text: Claims a liveness or readiness probe failure restarts the container.

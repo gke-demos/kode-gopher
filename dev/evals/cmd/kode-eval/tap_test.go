@@ -1,0 +1,114 @@
+/*
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gke-demos/kode-gopher/dev/evals/tap"
+)
+
+// TestMain lets the tests run this binary as `kode-eval tap`.
+func TestMain(m *testing.M) {
+	if os.Getenv("KODE_EVAL_TAP_TEST") == "1" {
+		os.Exit(cmdTap(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+// server answers one tools/call after a delay, then exits.
+const server = `read line; sleep 0.3; printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"ok"}]}}'`
+
+const request = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"execute_go_code","arguments":{"code":"x"}}}` + "\n"
+
+func startTap(t *testing.T, logPath string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "--log", logPath, "--", "sh", "-c", server) // #nosec G204 -- this test binary
+	cmd.Env = append(os.Environ(), "KODE_EVAL_TAP_TEST=1")
+	return cmd
+}
+
+func readLog(t *testing.T, logPath string) []tap.Record {
+	t.Helper()
+	if !tap.WaitDone(logPath, 5e9) {
+		t.Fatal("no done marker")
+	}
+	f, err := os.Open(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	recs, err := tap.ReadRecords(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return recs
+}
+
+func TestTapForwardsAndRecords(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "tap.jsonl")
+	// A stale log from an earlier run is replaced, not appended to.
+	if err := os.WriteFile(logPath, []byte(`{"seq":1,"tool":"stale"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := startTap(t, logPath)
+	cmd.Stdin = strings.NewReader(request)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("tap: %v", err)
+	}
+	if !strings.Contains(string(out), `"text":"ok"`) {
+		t.Errorf("client got %q", out)
+	}
+	recs := readLog(t, logPath)
+	if len(recs) != 1 || recs[0].Tool != "execute_go_code" || recs[0].NoResponse || len(recs[0].Result) == 0 {
+		t.Errorf("records = %+v", recs)
+	}
+}
+
+// TestTapClientGone: the client dies with a call in flight (a run killed
+// at its timeout). The tap must survive the broken pipe and still log the
+// response.
+func TestTapClientGone(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "tap.jsonl")
+	cmd := startTap(t, logPath)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdin.Write([]byte(request)); err != nil {
+		t.Fatal(err)
+	}
+	_ = stdout.Close() // the client is gone before the response
+	_ = stdin.Close()
+	_ = cmd.Wait()
+	recs := readLog(t, logPath)
+	if len(recs) != 1 || recs[0].NoResponse || len(recs[0].Result) == 0 {
+		t.Errorf("records = %+v", recs)
+	}
+}

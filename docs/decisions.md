@@ -1041,3 +1041,33 @@ A root file whose first token is `import`, `func`, `type`, `var` or `const` gets
 
 ### Bare JSON in `result.json` is a value
 The prompt tells full programs to "write JSON to `/app/.kode-gopher/result.json`", and models marshal their answer straight into it. Decoding that into the envelope gave `kind: ""` with the data dropped (objects) or "isn't valid JSON" (arrays). Now the file counts as the envelope only when it's a JSON object with a string `kind` and no keys beyond `kind`, `value`, `message`, `stack`, `type`. Anything else, such as a Kubernetes object with `apiVersion`/`metadata`, is the `value` of an `ok` result. We chose this over a stricter contract error because the program did what the prompt asked and exited 0, and a contract error would still cost the model a turn to rewrap the same data. A custom envelope kind (`{"kind": "failed", "message": ...}`) still reads as a non-ok result.
+
+---
+
+## Eval runner and generated-code corpus (`dev/evals`, `kode-eval`) — 2026-12-19
+
+kode-gopher had no eval of its own. The only corpus of generated programs came from k8s-lookout's triage eval (its kode-gopher arm: 1,971 core-agent runs, 12,498 `execute_go_code` calls). We need repeatable scenario runs for two things: to judge changes to kode-gopher, and to decide with evidence which repeated code (client setup, triage idioms) a wrapper SDK next to `sdk/gkeutil` should absorb.
+
+### Go, in the root module, stdlib plus what the module already requires
+- **Go, not Python** (k8s-lookout's harness is Python): the repo has no Python, and the analyzer needs `go/parser` and `go/ast` anyway.
+- **Root module, not a nested one:** it uses only the standard library plus modules the root `go.mod` already requires (`k8s.io/apimachinery/pkg/util/yaml` for scenario files), so `go.mod` doesn't change. It also imports `internal/mcp` to decode `ExecuteGoCodeArgs`, `ExecuteGoCodeOutput` and `CaptureRecord` with kode-gopher's own types, so a schema change breaks the eval's build rather than silently zeroing fields. The presubmits (build, vet, lint, `-race` tests, govulncheck) cover it without new wiring. A nested module like `internal/prewarm` would have needed every presubmit script extended, and still couldn't import `internal/`.
+- **Location `dev/evals/`**, next to the other dev tooling (`dev/ci`, `dev/tools`), as in k8s-lookout.
+
+### Capture: kode-gopher's `--capture-dir`, plus a protocol tap for what it omits
+- Each run starts `kode-gopher serve --capture-dir=<run>/capture --capture-mode=all`. Giving each run its own capture directory is what links records to run, scenario and model, so `capture.go` needs no run-id field. A run would need 200 `execute_go_code` calls before the ring drops records; the runner warns if one gets there.
+- `capture.go` deliberately leaves out result values, other tools' calls (`lookup_package_docs`, `gcp_auth_status`), order across tools, and end-to-end latency (it writes after the call, without the sandbox claim). `kode-eval tap`, a stdio proxy between the agent and the server, records each `tools/call` request and response at the MCP boundary. It records what the model saw, and it works the same for every harness. Calls come from the tap. Each `execute_go_code` call is joined to its capture record by source hash, which adds the server's status (`normalize_error`, ...) and the stage a pre-build failure stopped at.
+- Token usage comes from the harness, per run.
+
+### Drivers behind an interface; Claude Code first
+- `driver.Driver` gets the model, prompts, the one MCP server to register, a workdir and a budget, and returns the answer, status, cost and tokens. Because the tap captures tool traffic, a driver doesn't need to understand tool calls. That keeps adding core-agent (the harness behind the whole existing corpus) or a Gemini harness to one file plus a parser test.
+- The Claude Code driver follows k8s-lookout's: an empty `CLAUDE_CONFIG_DIR`, a cwd in a fresh temp directory outside any repo, `--tools ""`, only `mcp__kodegopher` allowed, `--permission-mode dontAsk`, `--strict-mcp-config`, `--max-budget-usd`, and the parent session's `CLAUDE*` variables dropped. The cwd matters: started under this repo, Claude Code loads `CLAUDE.md` (here `@AGENTS.md`, the developer instructions) and git status into the agent's prompt, which we confirmed. That would bias both the evals and the corpus, so `driver.Scratch` refuses a temp directory with a project marker above it.
+
+### Kind identity: the reader's token mounted into the eval's template only
+- The shipped template mounts no ServiceAccount token (Slice 8). The eval's overlay (`dev/evals/kind/`) mounts a `kubernetes.io/service-account-token` Secret for `kode-eval-reader` at the in-cluster path, so `rest.InClusterConfig()` works. That identity is a cluster-wide reader with logs, but no Secrets, writes, exec or port-forward, and `up.sh` proves it with a probe snippet before any run. The overlay also adds an egress rule to the API server's endpoints. `manifests/` is unchanged. The probe also checks that a sandbox can't reach the GCE metadata server, which on a GCE host would hand snippets the host's service-account token; the template's egress policy blocks it, given kind v0.24+ (kindnet NetworkPolicy), which `up.sh` checks.
+- Consequence for SDK conclusions: on kind, programs connect with `rest.InClusterConfig()` because the system prompt says to. Client-setup numbers from the k8s set describe that path, not `gkeutil.DialClientset` on GKE.
+
+### Grading: deterministic facts, optional judge, as in k8s-lookout
+Facts may carry regex `match` patterns, checked in code. An optional Claude Code judge marks every fact and wrong conclusion, and code applies the pass rule. `grade.passed` follows the judge when it ran cleanly, and the deterministic result is kept beside it. Only finished runs are graded. Budget: a run that never reported a cost is charged its whole per-run cap, so timeouts can't overrun `--budget`.
+
+### Not in CI
+Live runs need a cluster and spend money. The unit tests (fake transcripts, a fake `claude`, a fake cluster target) run in the presubmits. The Google Cloud set forwards local ADC unrestricted (forwarded credentials can't be narrowed), so it stays opt-in and manual.
