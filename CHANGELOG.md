@@ -7,6 +7,8 @@ All notable changes to kode-gopher are recorded here. The format follows [Keep a
 ### Security
 
 - **Bump `go.opentelemetry.io/otel` modules to `v1.47.0` across the server and sandbox images.** Resolves `GO-2026-6974` (`AttributeValueLengthLimit` bypass via `U+FFFD` runes in `go.opentelemetry.io/otel/sdk` and `go.opentelemetry.io/otel/trace`) and `GO-2026-6975` (memory allocation amplification in W3C baggage parsing in `go.opentelemetry.io/otel`). Redeploy to pick up the updated server and sandbox images.
+- **Bump Go toolchain to `1.26.12` and `golang.org/x/net` to `v0.64.0` across the server and sandbox images.** Resolves `GO-2026-7052` (excessive CPU in `ReverseProxy` forwarding many trailers), `GO-2026-7051` (excessive CPU in IDNA processing), `GO-2026-7049` (HTTPS proxy HTTP/2 connection pooled under the target authority), `GO-2026-7039` (small field names pinning large `Content-Disposition` headers in `mime/multipart`) and `GO-2026-7037` (excessive allocations in media type parsing). Redeploy to pick up the updated server and sandbox images.
+- **Bump `github.com/go-jose/go-jose/v4` to `v4.1.6` in the sandbox image's prewarmed dependencies.** Resolves `GO-2026-6810` (denial of service parsing JWKs with RSA keys), `GO-2026-6811` (panic during CBC-HMAC processing), `GO-2026-6812` (stack exhaustion parsing deeply nested JSON) and `GO-2026-6813` (panics in JSON parsing and CBC-HMAC processing). Redeploy to pick up the updated sandbox image.
 
 ## [0.8.0] - 2026-11-19
 

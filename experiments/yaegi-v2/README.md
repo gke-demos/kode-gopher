@@ -6,10 +6,10 @@ This module is intentionally isolated from the root `go.mod`, `internal/prewarm`
 
 ## Usage
 
-Run commands from `experiments/yaegi-v2/` using the same Go toolchain as the root module (`go1.26.11`). Ensure the matching `go` binary is first on `PATH` so `go/packages` (`go list`) matches the binary's `runtime.Version()`:
+Run commands from `experiments/yaegi-v2/` using the same Go toolchain as the root module (`go1.26.12`). Ensure the matching `go` binary is first on `PATH` so `go/packages` (`go list`) matches the binary's `runtime.Version()`:
 
 ```bash
-export PATH="$(GOTOOLCHAIN=go1.26.11 go env GOROOT)/bin:$PATH"
+export PATH="$(GOTOOLCHAIN=go1.26.12 go env GOROOT)/bin:$PATH"
 cd experiments/yaegi-v2
 
 # Build the CLI
@@ -99,9 +99,10 @@ Measured with `/tmp/kg-yaegi2 native-probe -aot=true`, loading a dedicated `vm.L
 ## Operational notes & gotchas discovered
 
 1. **Go AOT patch drift (`go1.26.11` vs `go1.26.10`):**
-   - `yaegi/v2@v2.0.1` ships Go 1.26 AOT stdlib copies generated with `go1.26.10`, while kode-gopher pins `go1.26.11`.
+   - `yaegi/v2@v2.0.1` ships Go 1.26 AOT stdlib copies generated with `go1.26.10`, while kode-gopher pinned `go1.26.11` when these measurements were taken.
    - `kg-yaegi2 version` reports `patch_drift=true` (`host_go=go1.26.11`, `aot_go=[go1.26.10]`), while `vm.CheckAOT(false)` currently returns `nil` (`strict_check_ok=true`) because `yaegi/v2`'s embedded `gosources.txt` manifest records that `go1.26.11` did not modify any AOT-copied stdlib package.
    - When a future Go patch release *does* modify an AOT-copied stdlib package, `strict_check_ok` flips to `false` and `-allow-stale-aot` (or `-stale-aot-fallback`) is required until `yaegi/v2` cuts a new release.
+   - `go1.26.12` is that release: with the root module on `go1.26.12`, `kg-yaegi2 version` reports `strict_check_ok=false` (`go1.26.12` is not in the embedded manifest; `database/sql`, `encoding/asn1` and others are stale) and `allow_stale_check_ok=true`. The measurements above were taken on `go1.26.11`.
 2. **`http.DefaultServeMux` collision via `golang.org/x/net/trace`:**
    - Any host binary that links `google.golang.org/grpc` (or `containerpb`) runs `golang.org/x/net/trace.init()` at startup, registering `/debug/requests` on `http.DefaultServeMux`.
    - When an interpreted snippet or `LoadCached` turn also imports `grpc` / `containerpb`, the VM runs `golang.org/x/net/trace.init()` against the host's native `http.DefaultServeMux`, panicking with `/debug/requests is already registered`.

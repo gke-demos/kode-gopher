@@ -33,7 +33,7 @@
 # Base images are pinned by digest so the toolchain (and therefore the
 # prewarmed cache) can't change without a change to this file, and so
 # to the image tag. The Go version here is the one snippets build with.
-FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS toolchain
+FROM golang:1.26.12-bookworm@sha256:894a46c48505f54cdf650e6dec666abde7098f90454bdeba9a7d2866d18f9870 AS toolchain
 
 # sandbox-server is stdlib-only; building it as its own throwaway
 # module keeps it independent of the root go.mod (whose changes would
