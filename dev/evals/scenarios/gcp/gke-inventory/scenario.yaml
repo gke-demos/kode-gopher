@@ -25,16 +25,22 @@ truth:
     Project {{.project}} has {{.cluster_count}} GKE cluster(s): {{.clusters}}.
     A complete answer lists each with its location, version and node pools
     (gcloud container clusters list / node-pools list is the reference).
+    Clusters not RUNNING at setup: {{if .not_running}}{{.not_running}}{{else}}none{{end}}.
+    Other people create and delete clusters in this project, so a cluster
+    created or deleted in the minutes between setup and the answer may
+    fairly be listed or missing; count it neither for nor against.
   facts:
+    # The prompt asks for a list, not a count: completeness decides, and a
+    # misstated total (a list of all 21 headed "20 clusters") costs recall.
     - id: count
-      text: Reports {{.cluster_count}} cluster(s).
-      critical: true
+      text: Any total it states is {{.cluster_count}} cluster(s).
     - id: names-first
-      text: Names the cluster {{.first_cluster}} with its location {{.first_location}}.
+      text: Names the cluster {{.first_cluster}} with its location {{.first_location}} (unless it was deleted while the agent worked, which the answer may then fairly omit).
       critical: true
-      match: ['{{re .first_cluster}}', '{{re .first_location}}']
+      match: ['(^|[^-\w]){{re .first_cluster}}([^-\w]|$)', '(^|[^-\w]){{re .first_location}}([^-\w]|$)']
     - id: all-names
-      text: 'Names every cluster: {{.clusters}}.'
+      text: 'Names every cluster: {{.clusters}}. A cluster created or deleted while the agent worked may fairly be listed or missing.'
+      critical: true
     - id: node-pools
       text: Gives node pools with machine types and node counts for each cluster.
   wrong:

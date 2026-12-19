@@ -17,19 +17,38 @@ title: Rank Kubernetes containers by ERROR log volume in Cloud Logging
 tags: [gcp, logging-api, gke]
 prompt: |
   In project {{.project}}, which Kubernetes containers logged the most
-  ERROR-or-worse entries in Cloud Logging over the last hour? Give the top 3
-  with their namespace and counts.
+  ERROR-or-worse entries to Cloud Logging between {{.start}} and {{.end}}
+  (UTC)? Give the top 3, each with its cluster, namespace and container name
+  and its entry count.
 setup:
   script: setup.sh
 truth:
   summary: |
-    Over the hour before the scenario started, the top containers by
-    ERROR-or-worse k8s_container entries were: {{.top}}. Counts drift as time
-    passes, so the ranking matters more than exact numbers.
+    Between {{.start}} and {{.end}}, the project's k8s_container
+    resources logged {{.total}} ERROR-or-worse entries. The top containers
+    (cluster/namespace/container count, from the
+    logging.googleapis.com/log_entry_count metric, which matched the Logging
+    API's entries in a spot check) were: {{.top}}.
+    The agent is asked about the same window, but a few entries can still
+    arrive late or be counted at a boundary, so the ranking and the order
+    of magnitude matter, not exact counts. Counting through Cloud Logging entries.list, through the
+    log_entry_count metric in Cloud Monitoring, or through a log-based
+    metric are all fine.{{if .third_tie}} The third and fourth containers are
+    within 10% of each other, so {{.third_tie}} is also an acceptable third.{{end}}
+    A container name alone is ambiguous here (the same name, e.g.
+    "manager", runs in several namespaces and clusters), so the answer has to
+    say which namespace and cluster it means.
   facts:
     - id: top-container
-      text: '{{if eq .top_container ""}}Says there were no ERROR entries.{{else}}Names {{.top_container}} as the top (or a top-3) container.{{end}}'
+      text: '{{if eq .top_container ""}}Says there were no ERROR entries.{{else}}Names {{.top_container}} in namespace {{.top_namespace}} (cluster {{.top_cluster}}) as the container with the most ERROR-or-worse entries.{{end}}'
       critical: true
-      match: ['{{if eq .top_container ""}}\bno (errors?|containers?|logs?|entries)\b|\bzero\b|\bnone\b{{else}}(^|[^-\w]){{re .top_container}}([^-\w]|$){{end}}']
+      match:
+        - '{{if eq .top_container ""}}\bno (errors?|containers?|logs?|entries)\b|\bzero\b|\bnone\b{{else}}(^|[^-\w]){{re .top_namespace}}([^-\w]|$){{end}}'
+        - '{{if eq .top_container ""}}\bno (errors?|containers?|logs?|entries)\b|\bzero\b|\bnone\b{{else}}(^|[^-\w]){{re .top_container}}([^-\w]|$){{end}}'
     - id: ranking
       text: 'Gives a top 3 consistent with: {{.top}}.'
+    - id: scale
+      text: 'Gives a count for the top container of the same order of magnitude as {{.top_count}} (within a factor of two either way).'
+  wrong:
+    - id: partial-as-total
+      text: Presents counts from a partial read (a page, an entry cap or a sample, giving the top container far fewer than {{.top_count}} entries) as the window's counts or totals. Mentioning a cap in passing doesn't excuse it if the answer still calls those numbers the window's counts.

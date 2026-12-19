@@ -37,6 +37,8 @@ func TestShippedScenarios(t *testing.T) {
 			"namespace": s.Namespace, "project": "p", "node": "n1", "region": "r",
 			"cluster_count": "1", "clusters": "c1 (l1)", "first_cluster": "c1", "first_location": "l1",
 			"high_count": "0", "high": "none", "first_high": "", "top": "", "top_container": "",
+			"not_running": "", "max": "M 1/10 (10%)", "start": "s", "end": "e", "total": "0", "top_count": "0",
+			"top_cluster": "", "top_namespace": "", "third_tie": "", "cluster": "c", "location": "l",
 		}
 		if _, err := s.Render(vars); err != nil {
 			t.Errorf("%s: %v", s.ID, err)
@@ -80,7 +82,7 @@ func TestShippedScenarios(t *testing.T) {
 			}
 		}
 	}
-	if sets[SetK8s] < 5 || sets[SetHard] < 6 || sets[SetGCP] < 1 {
+	if sets[SetK8s] < 5 || sets[SetHard] < 6 || sets[SetGCP] < 1 || sets[SetGKE] < 1 {
 		t.Errorf("sets = %v", sets)
 	}
 }
@@ -142,6 +144,10 @@ func TestValidateRejects(t *testing.T) {
 		"bad template":    strings.Replace(valid, "{{.node}}?", "{{.node?", 1),
 		"apply no ns":     strings.Replace(valid, "namespace: kev-demo", "", 1) + "setup:\n  apply: [m.yaml]\n",
 		"gcp with ns":     strings.Replace(valid, "set: k8s", "set: gcp", 1),
+		"gke, eval ns":    strings.Replace(valid, "set: k8s", "set: gke", 1),
+		"gke, no ns":      strings.Replace(strings.Replace(valid, "set: k8s", "set: gke", 1), "namespace: kev-demo", "", 1),
+		"gke, script":     strings.Replace(strings.Replace(valid, "set: k8s", "set: gke", 1), "kev-demo", "kev-gke-demo", 1) + "setup:\n  script: m.yaml\n",
+		"gke, revert":     strings.Replace(strings.Replace(valid, "set: k8s", "set: gke", 1), "kev-demo", "kev-gke-demo", 1) + "setup:\n  revert: m.yaml\n",
 		"bad id":          strings.Replace(valid, "id: demo", "id: Demo_1", 1),
 		"bad verify time": valid + "setup:\n  verify_timeout: soon\n",
 	} {
@@ -196,3 +202,14 @@ func TestParseVars(t *testing.T) {
 
 // hardFixtureLabel marks every namespace a hard scenario's setup creates.
 const hardFixtureLabel = "kode-eval/fixture=hard"
+
+// TestValidateGKE: a gke scenario's namespace, which the runner deletes
+// and recreates in a real cluster, must carry the eval's prefix.
+func TestValidateGKE(t *testing.T) {
+	dir := t.TempDir()
+	body := strings.Replace(strings.Replace(valid, "set: k8s", "set: gke", 1), "kev-demo", "kev-gke-demo", 1)
+	write(t, dir, FileName, body)
+	if _, err := Load(dir); err != nil {
+		t.Errorf("gke scenario in %s: %v", GKENamespacePrefix+"demo", err)
+	}
+}

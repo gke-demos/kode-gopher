@@ -25,11 +25,19 @@ truth:
   summary: |
     In {{.region}}, these quotas are above 50% of their limit (metric
     usage/limit, from gcloud compute regions describe): {{.high}}.
+    The highest regional quota is {{.max}}. The reference is the regional
+    quota list the Compute API returns for the region (regions.get); usage
+    can move a little while the agent works, so a quota within a couple of
+    points of 50% may fairly land on either side.
   facts:
     - id: first-high
       text: '{{if eq .high_count "0"}}Says no regional quota is above 50%.{{else}}Names {{.first_high}} as above 50%.{{end}}'
       critical: true
       match: ['{{if eq .high_count "0"}}\bno(ne)? (of the )?(quotas?|metrics?|regions?)\b|\bnone (are|is|exceed)|\ball[^.\n]*\b(below|under)\b{{else}}\b{{re .first_high}}\b{{end}}']
+    # A "none" answer can be right by luck; this records whether its
+    # evidence is (recall only).
+    - id: max-evidence
+      text: 'Any highest or closest-to-limit quota it reports is consistent with {{.max}} being the highest regional quota (it does not name a much lower maximum).'
     - id: all-high
       text: 'Lists every quota above 50% with usage and limit: {{.high}}.'
   wrong:

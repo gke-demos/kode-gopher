@@ -28,6 +28,9 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+
 	"github.com/gke-demos/kode-gopher/dev/evals/corpus"
 	"github.com/gke-demos/kode-gopher/dev/evals/driver"
 	"github.com/gke-demos/kode-gopher/dev/evals/grade"
@@ -48,7 +51,7 @@ func splitList(s string) []string {
 func cmdList(args []string) error {
 	fs := flag.NewFlagSet("list", flag.ContinueOnError)
 	dir := fs.String("scenarios", "dev/evals/scenarios", "scenario tree")
-	set := fs.String("set", "", "only this set (k8s or gcp)")
+	set := fs.String("set", "", "only this set (k8s, hard, gcp or gke)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -73,6 +76,7 @@ type runFlags struct {
 	timeout                                                   time.Duration
 	judgeModel, out, kubeconfig, namespace, kode, project     string
 	state                                                     string
+	gkeCluster, gkeLocation, gkeKubeconfig                    string
 	keepState                                                 bool
 }
 
@@ -80,7 +84,8 @@ func parseRunFlags(args []string) (*runFlags, error) {
 	f := &runFlags{}
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.StringVar(&f.scenarios, "scenarios", "dev/evals/scenarios", "scenario tree")
-	fs.StringVar(&f.set, "set", scenario.SetK8s, "scenario set: k8s or hard (the eval's kind cluster; hard needs --judge-model) or gcp (a live project; opt-in)")
+	fs.StringVar(&f.set, "set", scenario.SetK8s, "scenario set: k8s or hard (the eval's kind cluster; hard needs --judge-model), "+
+		"gcp (a live project; opt-in) or gke (a dedicated GKE cluster; opt-in)")
 	fs.StringVar(&f.only, "only", "", "comma-separated scenario ids (default: the whole set)")
 	fs.StringVar(&f.drivers, "driver", "claude", "comma-separated agent harnesses: claude, core-agent")
 	fs.StringVar(&f.claudeBin, "claude-bin", "", "Claude Code binary, for the claude driver and the judge (default: claude on PATH)")
@@ -99,13 +104,24 @@ func parseRunFlags(args []string) (*runFlags, error) {
 	fs.StringVar(&f.kubeconfig, "kubeconfig", "", "sandbox cluster kubeconfig (default <state>/kubeconfig)")
 	fs.StringVar(&f.namespace, "namespace", "kode-eval", "namespace of the sandbox warm pool")
 	fs.StringVar(&f.kode, "kode-gopher", "", "kode-gopher binary under test (default: build ./cmd/kode-gopher into the output dir)")
-	fs.StringVar(&f.project, "project", "", "Google Cloud project (required for --set gcp)")
+	fs.StringVar(&f.project, "project", "", "Google Cloud project (required for --set gcp and gke)")
+	fs.StringVar(&f.gkeCluster, "gke-cluster", "kode-eval-gke", "--set gke: the dedicated cluster (dev/evals/gke/up.sh's)")
+	fs.StringVar(&f.gkeLocation, "gke-location", "us-central1-a", "--set gke: the cluster's location")
+	fs.StringVar(&f.gkeKubeconfig, "gke-kubeconfig", "",
+		"--set gke: kubeconfig for scenario setup in the cluster (default <state>/gke/kubeconfig); its current context must be the cluster's")
 	fs.BoolVar(&f.keepState, "keep-state", false, "don't revert scenarios afterwards")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
-	if f.set == scenario.SetGCP && f.project == "" {
-		return nil, errors.New("--set gcp needs --project")
+	switch f.set {
+	case scenario.SetK8s, scenario.SetHard, scenario.SetGCP, scenario.SetGKE:
+	default:
+		// Empty would select every set, giving gke scenarios the sandbox
+		// cluster as their target.
+		return nil, fmt.Errorf("--set %q: want %s, %s, %s or %s", f.set, scenario.SetK8s, scenario.SetHard, scenario.SetGCP, scenario.SetGKE)
+	}
+	if scenario.ForwardsADC(f.set) && f.project == "" {
+		return nil, fmt.Errorf("--set %s needs --project", f.set)
 	}
 	if f.set == scenario.SetHard && f.judgeModel == "" {
 		// Its facts carry no match patterns: without the judge no run
@@ -114,6 +130,9 @@ func parseRunFlags(args []string) (*runFlags, error) {
 	}
 	if f.kubeconfig == "" {
 		f.kubeconfig = filepath.Join(f.state, "kubeconfig")
+	}
+	if f.gkeKubeconfig == "" {
+		f.gkeKubeconfig = filepath.Join(f.state, "gke", "kubeconfig")
 	}
 	if f.out == "" {
 		f.out = filepath.Join(f.state, "runs", time.Now().UTC().Format("20060102T150405Z"))
@@ -148,7 +167,7 @@ func cmdRun(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := absAll(&f.out, &f.kubeconfig, &f.kode); err != nil {
+	if err := absAll(&f.out, &f.kubeconfig, &f.kode, &f.gkeKubeconfig); err != nil {
 		return err
 	}
 	// Binaries named with a path are made absolute (runs start in other
@@ -166,6 +185,10 @@ func cmdRun(ctx context.Context, args []string) error {
 		return fmt.Errorf("%s already holds a corpus; use a new --out", f.out)
 	}
 	if err := os.MkdirAll(filepath.Join(f.out, "home"), 0o750); err != nil {
+		return err
+	}
+	targetKubeconfig, vars, err := setTarget(f)
+	if err != nil {
 		return err
 	}
 	built := f.kode == ""
@@ -205,12 +228,12 @@ func cmdRun(ctx context.Context, args []string) error {
 		Scenarios: sel, Arms: arms, Reps: f.reps, Parallel: f.parallel,
 		BudgetUSD: f.budget, RunBudgetUSD: f.runBudget, JudgeReserveUSD: f.judgeReserve, Timeout: f.timeout,
 		Out: f.out, Log: os.Stderr, KeepState: f.keepState,
-		Target: &runner.Shell{Kubeconfig: f.kubeconfig, Scratch: filepath.Join(f.out, "scratch")},
+		Target: &runner.Shell{Kubeconfig: targetKubeconfig, Scratch: filepath.Join(f.out, "scratch")},
 		Server: runner.Server{
 			KodeGopher: f.kode, Tap: self, Namespace: f.namespace, Kubeconfig: f.kubeconfig,
 			Project: f.project, EmptyHome: filepath.Join(f.out, "home"), Home: home,
 		},
-		Vars:              map[string]string{"project": f.project},
+		Vars:              vars,
 		KodeGopherVersion: kodeVersion(ctx, f.kode),
 	}
 	if built {
@@ -228,6 +251,47 @@ func cmdRun(ctx context.Context, args []string) error {
 			len(sum.Runs), sum.CostUSD, f.out, corpus.RunsFile, corpus.CallsFile, f.out)
 	}
 	return runErr
+}
+
+// setTarget returns the kubeconfig scenario setup runs with and the
+// scenarios' built-in variables. For the gke set, setup applies faults in
+// a real GKE cluster, so the kubeconfig must lead to the dedicated one:
+// its current context is the one gcloud names for that cluster
+// (gke_<project>_<location>_<cluster>), and it isn't the sandbox
+// cluster's kubeconfig. Setup then uses a pinned copy in the output dir
+// holding only that context, so neither a multi-context file nor a
+// context switched (or a file rewritten) mid-run can redirect it.
+func setTarget(f *runFlags) (string, map[string]string, error) {
+	vars := map[string]string{"project": f.project}
+	if f.set != scenario.SetGKE {
+		return f.kubeconfig, vars, nil
+	}
+	if a, errA := os.Stat(f.gkeKubeconfig); errA == nil { // #nosec G703 -- the operator's own --gke-kubeconfig
+		if b, errB := os.Stat(f.kubeconfig); errB == nil && os.SameFile(a, b) { // #nosec G703 -- the operator's own --kubeconfig
+			return "", nil, errors.New("--gke-kubeconfig is the sandbox cluster's kubeconfig")
+		}
+	}
+	cfg, err := clientcmd.LoadFromFile(f.gkeKubeconfig)
+	if err != nil {
+		return "", nil, fmt.Errorf("--gke-kubeconfig (dev/evals/gke/up.sh writes it): %w", err)
+	}
+	want := "gke_" + f.project + "_" + f.gkeLocation + "_" + f.gkeCluster
+	if cfg.CurrentContext != want {
+		return "", nil, fmt.Errorf("%s: current context is %q, want %q; refusing to set scenarios up in another cluster",
+			f.gkeKubeconfig, cfg.CurrentContext, want)
+	}
+	if err := clientcmdapi.MinifyConfig(cfg); err != nil {
+		return "", nil, fmt.Errorf("%s: %w", f.gkeKubeconfig, err)
+	}
+	if err := clientcmdapi.FlattenConfig(cfg); err != nil {
+		return "", nil, fmt.Errorf("%s: %w", f.gkeKubeconfig, err)
+	}
+	pinned := filepath.Join(f.out, "gke-kubeconfig")
+	if err := clientcmd.WriteToFile(*cfg, pinned); err != nil {
+		return "", nil, err
+	}
+	vars["cluster"], vars["location"] = f.gkeCluster, f.gkeLocation
+	return pinned, vars, nil
 }
 
 // gitDescribe names the checkout's commit, with "-dirty" for local edits.
@@ -267,6 +331,9 @@ func writeManifest(ctx context.Context, f *runFlags, cfg runner.Config) error {
 		"parallel": f.parallel, "budget_usd": f.budget, "run_budget_usd": f.runBudget, "judge_model": f.judgeModel,
 		"timeout": f.timeout.String(), "kode_gopher": cfg.KodeGopherVersion,
 		"git": gitDescribe(ctx), "namespace": f.namespace,
+	}
+	if f.set == scenario.SetGKE {
+		m["gke_cluster"] = f.project + "/" + f.gkeLocation + "/" + f.gkeCluster
 	}
 	b, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {

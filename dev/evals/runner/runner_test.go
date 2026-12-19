@@ -217,6 +217,17 @@ func TestMCPServerEnv(t *testing.T) {
 	if gcp.Env["HOME"] != "/home/op" || gcp.Env["GOOGLE_CLOUD_PROJECT"] != "p" || !slices.Contains(gcp.Args, "--project=p") {
 		t.Errorf("gcp server = %v %v", gcp.Args, gcp.Env)
 	}
+	// gke scenarios read a GKE cluster through the GKE API: ADC too, and
+	// the sandbox cluster's kubeconfig stays the server's.
+	k := testScenario("dial")
+	k.Set = scenario.SetGKE
+	gke := e.mcpServer(k, "/run")
+	if gke.Env["HOME"] != "/home/op" || gke.Env["KUBECONFIG"] != "/kc" || !slices.Contains(gke.Args, "--project=p") {
+		t.Errorf("gke server = %v %v", gke.Args, gke.Env)
+	}
+	if got := withSystem(k).System; got != SystemGKE {
+		t.Errorf("gke system prompt = %q", got)
+	}
 }
 
 type fakeTarget struct {
