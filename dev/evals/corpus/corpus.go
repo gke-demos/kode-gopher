@@ -59,7 +59,9 @@ type Run struct {
 	Scenario string   `json:"scenario"`
 	Set      string   `json:"set"`
 	Tags     []string `json:"tags,omitempty"`
-	Driver   string   `json:"driver"`
+	// Provider is the model API: anthropic-vertex, vertex (Gemini), ...
+	Provider string `json:"provider,omitempty"`
+	Driver   string `json:"driver"`
 	// DriverVersion: the agent binary's own version string.
 	DriverVersion string `json:"driver_version,omitempty"`
 	// Model as requested; ModelResolved as the driver reported it.
@@ -94,6 +96,9 @@ type Usage struct {
 	OutputTokens     int64 `json:"output_tokens"`
 	CacheReadTokens  int64 `json:"cache_read_tokens"`
 	CacheWriteTokens int64 `json:"cache_write_tokens"`
+	// ReasoningTokens are thinking tokens reported apart from output
+	// (Gemini through core-agent); Claude's are inside output.
+	ReasoningTokens int64 `json:"reasoning_tokens,omitempty"`
 }
 
 // ExecStats summarizes a run's execute_go_code calls (from the tap).
@@ -176,6 +181,7 @@ type Call struct {
 	Schema    string    `json:"schema"`
 	RunID     string    `json:"run_id"`
 	Scenario  string    `json:"scenario"`
+	Driver    string    `json:"driver"`
 	Model     string    `json:"model"`
 	Seq       int       `json:"seq"`
 	Tool      string    `json:"tool"`
@@ -238,6 +244,11 @@ type Call struct {
 	// the failed call this one follows, 0 when Attempt is 1.
 	Attempt int `json:"attempt,omitempty"`
 	RetryOf int `json:"retry_of,omitempty"`
+	// ExecIndex numbers the run's execute_go_code calls from 1 (Seq
+	// counts every tool).
+	ExecIndex int `json:"exec_index,omitempty"`
+	// ExitZeroError: the program ran and exited 0, but the call failed.
+	ExitZeroError bool `json:"exit_zero_error,omitempty"`
 }
 
 // Writer appends Runs and Calls to a run directory's JSONL files. Safe

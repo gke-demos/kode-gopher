@@ -19,6 +19,7 @@ package driver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -151,8 +152,13 @@ func TestClaudeRun(t *testing.T) {
 	if res.Status != corpus.StatusOK || !strings.Contains(res.Answer, "DATABASE_URL") {
 		t.Fatalf("got %q %q %q", res.Status, res.Error, res.Answer)
 	}
-	if !res.CostKnown {
-		t.Error("CostKnown = false with a result event")
+	if !res.CostKnown || res.Provider == "" {
+		t.Errorf("CostKnown %v provider %q", res.CostKnown, res.Provider)
+	}
+	for _, u := range res.ToolUses {
+		if strings.HasPrefix(u.Name, "mcp__") {
+			t.Errorf("tool name %q keeps the server prefix", u.Name)
+		}
 	}
 	pwd, err := os.ReadFile(filepath.Join(work, "pwd"))
 	if err != nil {
@@ -226,8 +232,245 @@ func TestScratchRefusesProject(t *testing.T) {
 	}
 }
 
+func TestNewCoreAgentBinary(t *testing.T) {
+	t.Setenv("CORE_AGENT_BIN", "/opt/core-agent")
+	d, err := New("core-agent", "")
+	if err != nil || d.(*CoreAgent).Binary != "/opt/core-agent" || d.Name() != "core-agent" {
+		t.Errorf("New(core-agent) = %+v, %v", d, err)
+	}
+	if d, err := New("core-agent", "/x/ca"); err != nil || d.(*CoreAgent).Binary != "/x/ca" {
+		t.Errorf("an explicit binary wins: %+v, %v", d, err)
+	}
+	// Runs start in a scratch dir: a relative path must be made absolute,
+	// a bare name left for PATH.
+	t.Setenv("CORE_AGENT_BIN", "bin/core-agent")
+	if b := NewCoreAgent("").Binary; !filepath.IsAbs(b) {
+		t.Errorf("relative CORE_AGENT_BIN kept as %q", b)
+	}
+	if b := NewCoreAgent("core-agent").Binary; b != "core-agent" {
+		t.Errorf("bare name changed to %q", b)
+	}
+}
+
 func TestNewUnknown(t *testing.T) {
 	if _, err := New("gemini", ""); err == nil {
 		t.Error("want an error for an unknown driver")
+	}
+}
+
+func TestParseCoreAgentStream(t *testing.T) {
+	f, err := os.Open("testdata/core-agent-stream.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	res, err := ParseCoreAgentStream(f, "kodegopher")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != corpus.StatusOK || res.Answer != "The `api` deployment exits: DATABASE_URL is not set." {
+		t.Errorf("status %q answer %q", res.Status, res.Answer)
+	}
+	if !res.CostKnown || res.CostUSD != 0.042 || res.Turns != 4 || res.ModelResolved != "claude-sonnet-5-5" {
+		t.Errorf("result = %+v", res)
+	}
+	want := corpus.Usage{InputTokens: 1200, OutputTokens: 350, CacheReadTokens: 7000, CacheWriteTokens: 800, ReasoningTokens: 40}
+	if res.Usage != want {
+		t.Errorf("usage = %+v, want %+v", res.Usage, want)
+	}
+	if len(res.ToolUses) != 3 || res.ToolUses[0].Name != "execute_go_code" || !res.ToolUses[0].IsError ||
+		res.ToolUses[1].IsError || res.ToolUses[2].Name != "lookup_package_docs" {
+		t.Errorf("tool uses = %+v", res.ToolUses)
+	}
+}
+
+func TestParseCoreAgentStreamOutcomes(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in, status string
+		costKnown  bool
+	}{
+		"no result":   {`{"type":"text_delta","text":"half"}`, corpus.StatusError, false},
+		"model error": {`{"type":"result","stop_reason":"error","error":"anthropic: 403","usage":{}}`, corpus.StatusError, true},
+		"max tokens":  {`{"type":"result","stop_reason":"max_tokens","text":"x","usage":{}}`, corpus.StatusOK, true},
+		"unpriced":    {`{"type":"result","stop_reason":"stop","text":"x","usage":{"unpriced":true}}`, corpus.StatusOK, false},
+	} {
+		res, err := ParseCoreAgentStream(strings.NewReader(tc.in+"\n"), "kodegopher")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Status != tc.status || res.CostKnown != tc.costKnown {
+			t.Errorf("%s: status %q costKnown %v, want %q %v", name, res.Status, res.CostKnown, tc.status, tc.costKnown)
+		}
+	}
+}
+
+// TestRefineCoreAgent uses the shapes core-agent -p really writes: a cut
+// run ends with stop_reason "error" and a cancellation error either way,
+// and only stderr names the cost ceiling.
+func TestRefineCoreAgent(t *testing.T) {
+	const cut = `{"type":"result","stop_reason":"error","error":"anthropic-vertex: stream: context canceled","cost_usd":1.02,"usage":{"cost_usd":1.02}}`
+	const deadline = `{"type":"result","stop_reason":"error","error":"vertex: context deadline exceeded","cost_usd":0.4,"usage":{"cost_usd":0.4}}`
+	exitErr := errors.New("exit status 1")
+	for name, tc := range map[string]struct {
+		in, stderr string
+		waitErr    error
+		exit       int
+		elapsed    time.Duration
+		status     string
+		cost       float64
+		costKnown  bool
+		answer     bool
+	}{
+		"cost ceiling": {in: cut, stderr: "agent: turn 7: cost_ceiling guardrail cut the turn in flight — session cost $1.02 >= $1.00\n",
+			waitErr: exitErr, exit: 1, elapsed: time.Minute, status: corpus.StatusBudget, cost: 1.02, costKnown: true},
+		"wallclock": {in: deadline, waitErr: exitErr, exit: 1, elapsed: 10 * time.Minute,
+			status: corpus.StatusTimeout, cost: 0.4, costKnown: true},
+		"model error": {in: `{"type":"result","stop_reason":"error","error":"anthropic: 403","usage":{}}`, stderr: "boom\n",
+			waitErr: exitErr, exit: 1, elapsed: time.Second, status: corpus.StatusError, costKnown: true},
+		"refused to start": {in: ``, stderr: "config: model x is unpriced; --max-session-cost-usd needs pricing\n",
+			waitErr: exitErr, exit: coreAgentExitConfig, elapsed: time.Second, status: corpus.StatusError, costKnown: true},
+		"crashed": {in: `{"type":"text_delta","text":"half"}`, stderr: "panic\n",
+			waitErr: exitErr, exit: 1, elapsed: time.Second, status: corpus.StatusError, costKnown: false, answer: true},
+		"answer, then non-zero exit": {in: `{"type":"result","stop_reason":"stop","text":"the answer","cost_usd":0.1,"usage":{"cost_usd":0.1}}`,
+			waitErr: exitErr, exit: 1, elapsed: time.Second, status: corpus.StatusOK, cost: 0.1, costKnown: true, answer: true},
+	} {
+		res, err := ParseCoreAgentStream(strings.NewReader(tc.in+"\n"), "kodegopher")
+		if err != nil {
+			t.Fatal(err)
+		}
+		refineCoreAgent(&res, tc.waitErr, tc.exit, tc.stderr, tc.elapsed, 10*time.Minute)
+		if res.Status != tc.status || res.CostKnown != tc.costKnown || res.CostUSD != tc.cost || (res.Answer != "") != tc.answer {
+			t.Errorf("%s: status %q cost %v known %v answer %q, want %q %v %v", name, res.Status, res.CostUSD, res.CostKnown,
+				res.Answer, tc.status, tc.cost, tc.costKnown)
+		}
+		if res.Status != corpus.StatusOK && tc.stderr != "" && !strings.Contains(res.Error, strings.TrimSpace(tc.stderr)) {
+			t.Errorf("%s: error %q lacks the stderr tail", name, res.Error)
+		}
+	}
+}
+
+// TestCoreAgentRunKilled: past the backstop the process is killed, and
+// the cost is unknown (the runner charges the cap).
+func TestCoreAgentRunKilled(t *testing.T) {
+	dir := t.TempDir()
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	bin := filepath.Join(t.TempDir(), "core-agent")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec sleep 10\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	res, err := NewCoreAgent(bin).Run(ctx, Request{Model: "claude-haiku-4-5", Prompt: "p", Workdir: dir,
+		Transcript: filepath.Join(dir, "t.jsonl"), Server: MCPServer{Name: "kodegopher", Command: "/bin/true"}, Timeout: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != corpus.StatusTimeout || res.CostKnown {
+		t.Errorf("status %q costKnown %v", res.Status, res.CostKnown)
+	}
+}
+
+// TestCoreAgentRun drives Run end to end with a fake core-agent that
+// checks its environment and config, then replays the fixture.
+func TestCoreAgentRun(t *testing.T) {
+	dir := t.TempDir()
+	fixture, err := filepath.Abs("testdata/core-agent-stream.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(dir, "run")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("work", work)
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("ANTHROPIC_API_KEY", "must-not-leak")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "must-not-leak")
+	t.Setenv("ANTHROPIC_VERTEX_PROJECT_ID", "proj")
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	t.Setenv("GOOGLE_CLOUD_LOCATION", "")
+	t.Setenv("CLOUD_ML_REGION", "")
+	bin := filepath.Join(dir, "core-agent")
+	script := "#!/bin/sh\n" +
+		`[ -n "$ANTHROPIC_API_KEY$OTEL_EXPORTER_OTLP_ENDPOINT" ] && { echo leaked >&2; exit 3; }` + "\n" +
+		`[ "$GOOGLE_CLOUD_PROJECT/$GOOGLE_CLOUD_LOCATION" = "proj/global" ] || { echo "project/location $GOOGLE_CLOUD_PROJECT/$GOOGLE_CLOUD_LOCATION" >&2; exit 4; }` + "\n" +
+		`grep -q '"mcp:kodegopher_\*"' "$work/core-agent/config.json" || { echo no allowlist >&2; exit 5; }` + "\n" +
+		`grep -q '"agentic_never": true' "$work/core-agent/mcp.json" || { echo no mcp.json >&2; exit 6; }` + "\n" +
+		`grep -q '"HOME": "/empty"' "$work/core-agent/mcp.json" || { echo no server env >&2; exit 7; }` + "\n" +
+		`grep -q '"GOOGLE_APPLICATION_CREDENTIALS": ""' "$work/core-agent/mcp.json" || { echo ADC not blanked for the server >&2; exit 8; }` + "\n" +
+		`echo "$PWD" > "$work/dirs"; echo "$HOME" >> "$work/dirs"` + "\n" +
+		"cat " + fixture + "\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	req := Request{
+		Model: "gemini-4-hydrogen", Prompt: "p", Workdir: work, Transcript: filepath.Join(work, "transcript.jsonl"),
+		Server:  MCPServer{Name: "kodegopher", Command: "/bin/tap", Args: []string{"tap"}, Env: map[string]string{"HOME": "/empty", "GOOGLE_APPLICATION_CREDENTIALS": ""}},
+		Timeout: time.Minute, BudgetUSD: 1.5,
+	}
+	c := NewCoreAgent(bin)
+	res, err := c.Run(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != corpus.StatusOK || res.Provider != "vertex" || !strings.Contains(res.Answer, "DATABASE_URL") {
+		t.Fatalf("got %q %q provider %q answer %q", res.Status, res.Error, res.Provider, res.Answer)
+	}
+	dirs, err := os.ReadFile(filepath.Join(work, "dirs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range strings.Fields(string(dirs)) {
+		if !strings.HasPrefix(d, tmp) {
+			t.Errorf("agent dir %s is not under TMPDIR %s", d, tmp)
+		}
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("agent dir %s not removed after the run", d)
+		}
+	}
+	args := strings.Join(c.Args(req, "/x/config.json"), " ")
+	for _, want := range []string{"--provider vertex --model gemini-4-hydrogen", "--permission-mode allow", "--no-mcp-digest",
+		"--agentic-tools=false", "--max-session-cost-usd=1.5", "--output-format stream-json"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("args lack %q: %s", want, args)
+		}
+	}
+	req.BudgetUSD = 0
+	if args := strings.Join(c.Args(req, "/x/config.json"), " "); !strings.Contains(args, "--max-session-cost-usd=0") {
+		t.Errorf("no run budget must turn core-agent's own ceiling off: %s", args)
+	}
+	if NewCoreAgent("x").ProviderFor("claude-haiku-4-5") != "anthropic-vertex" {
+		t.Error("Claude models run on anthropic-vertex")
+	}
+}
+
+// TestCoreAgentLocation: a regional Claude setup (CLOUD_ML_REGION) must
+// not send Gemini runs to its region; an explicit location wins.
+func TestCoreAgentLocation(t *testing.T) {
+	loc := func(env []string, provider string) string {
+		for _, kv := range coreAgentEnv(env, "/h", provider) {
+			if v, ok := strings.CutPrefix(kv, "GOOGLE_CLOUD_LOCATION="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	regional := []string{"CLOUD_ML_REGION=us-east5"}
+	if got := loc(regional, "vertex"); got != "global" {
+		t.Errorf("gemini location = %q, want global", got)
+	}
+	if got := loc(regional, "anthropic-vertex"); got != "us-east5" {
+		t.Errorf("claude location = %q, want us-east5", got)
+	}
+	if got := loc(append(regional, "GOOGLE_CLOUD_LOCATION=europe-west4"), "vertex"); got != "europe-west4" {
+		t.Errorf("explicit location = %q", got)
 	}
 }

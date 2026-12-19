@@ -67,13 +67,13 @@ func cmdList(args []string) error {
 }
 
 type runFlags struct {
-	scenarios, set, only, driver, driverBin, models       string
-	reps, parallel                                        int
-	budget, runBudget, judgeReserve                       float64
-	timeout                                               time.Duration
-	judgeModel, out, kubeconfig, namespace, kode, project string
-	state                                                 string
-	keepState                                             bool
+	scenarios, set, only, drivers, claudeBin, coreBin, models string
+	reps, parallel                                            int
+	budget, runBudget, judgeReserve                           float64
+	timeout                                                   time.Duration
+	judgeModel, out, kubeconfig, namespace, kode, project     string
+	state                                                     string
+	keepState                                                 bool
 }
 
 func parseRunFlags(args []string) (*runFlags, error) {
@@ -82,10 +82,12 @@ func parseRunFlags(args []string) (*runFlags, error) {
 	fs.StringVar(&f.scenarios, "scenarios", "dev/evals/scenarios", "scenario tree")
 	fs.StringVar(&f.set, "set", scenario.SetK8s, "scenario set: k8s (the eval's kind cluster) or gcp (a live project; opt-in)")
 	fs.StringVar(&f.only, "only", "", "comma-separated scenario ids (default: the whole set)")
-	fs.StringVar(&f.driver, "driver", "claude", "agent harness: claude")
-	fs.StringVar(&f.driverBin, "driver-bin", "", "harness binary (default: found on PATH)")
-	fs.StringVar(&f.models, "models", "sonnet", "comma-separated models, as the harness names them")
-	fs.IntVar(&f.reps, "reps", 1, "runs per scenario and model")
+	fs.StringVar(&f.drivers, "driver", "claude", "comma-separated agent harnesses: claude, core-agent")
+	fs.StringVar(&f.claudeBin, "claude-bin", "", "Claude Code binary, for the claude driver and the judge (default: claude on PATH)")
+	fs.StringVar(&f.coreBin, "core-agent-bin", "", "core-agent binary (default: $CORE_AGENT_BIN, else core-agent on PATH)")
+	fs.StringVar(&f.models, "models", "claude-sonnet-5-5",
+		"comma-separated model ids, run on every --driver; driver:model runs on that driver only (core-agent:gemini-4-hydrogen)")
+	fs.IntVar(&f.reps, "reps", 1, "runs per scenario, driver and model")
 	fs.IntVar(&f.parallel, "parallel", 3, "concurrent runs (keep at or below the warm pool size)")
 	fs.Float64Var(&f.budget, "budget", 10, "total USD cap for agents and judge; 0 = none")
 	fs.Float64Var(&f.runBudget, "run-budget", 1.5, "per-run USD cap (the harness's --max-budget-usd)")
@@ -141,8 +143,17 @@ func cmdRun(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := absAll(&f.out, &f.kubeconfig, &f.kode, &f.driverBin); err != nil {
+	if err := absAll(&f.out, &f.kubeconfig, &f.kode); err != nil {
 		return err
+	}
+	// Binaries named with a path are made absolute (runs start in other
+	// directories); bare names are looked up on PATH.
+	for _, p := range []*string{&f.claudeBin, &f.coreBin} {
+		if strings.ContainsRune(*p, filepath.Separator) {
+			if err := absAll(p); err != nil {
+				return err
+			}
+		}
 	}
 	// Before the build and manifest.json, which would overwrite a used
 	// dir's provenance; runner.Run checks again.
@@ -165,18 +176,34 @@ func cmdRun(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	drv, err := driver.New(f.driver, f.driverBin)
+	var drivers []driver.Driver
+	for _, name := range splitList(f.drivers) {
+		bin := f.claudeBin
+		if name == "core-agent" {
+			bin = f.coreBin
+		}
+		d, err := driver.New(name, bin)
+		if err != nil {
+			return err
+		}
+		drivers = append(drivers, d)
+	}
+	arms, err := runner.Arms(drivers, splitList(f.models))
+	if err != nil {
+		return err
+	}
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
 	}
 	cfg := runner.Config{
-		Scenarios: sel, Driver: drv, Models: splitList(f.models), Reps: f.reps, Parallel: f.parallel,
+		Scenarios: sel, Arms: arms, Reps: f.reps, Parallel: f.parallel,
 		BudgetUSD: f.budget, RunBudgetUSD: f.runBudget, JudgeReserveUSD: f.judgeReserve, Timeout: f.timeout,
 		Out: f.out, Log: os.Stderr, KeepState: f.keepState,
 		Target: &runner.Shell{Kubeconfig: f.kubeconfig, Scratch: filepath.Join(f.out, "scratch")},
 		Server: runner.Server{
 			KodeGopher: f.kode, Tap: self, Namespace: f.namespace, Kubeconfig: f.kubeconfig,
-			Project: f.project, EmptyHome: filepath.Join(f.out, "home"),
+			Project: f.project, EmptyHome: filepath.Join(f.out, "home"), Home: home,
 		},
 		Vars:              map[string]string{"project": f.project},
 		KodeGopherVersion: kodeVersion(ctx, f.kode),
@@ -185,9 +212,9 @@ func cmdRun(ctx context.Context, args []string) error {
 		cfg.KodeGopherVersion += " (built from " + gitDescribe(ctx) + ")"
 	}
 	if f.judgeModel != "" {
-		cfg.Judge = &grade.Judge{Model: f.judgeModel, Binary: f.driverBin, BudgetUSD: f.judgeReserve}
+		cfg.Judge = &grade.Judge{Model: f.judgeModel, Binary: f.claudeBin, BudgetUSD: f.judgeReserve}
 	}
-	if err := writeManifest(ctx, f, cfg, drv); err != nil {
+	if err := writeManifest(ctx, f, cfg); err != nil {
 		return err
 	}
 	sum, runErr := runner.Run(ctx, cfg)
@@ -215,14 +242,23 @@ func kodeVersion(ctx context.Context, bin string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func writeManifest(ctx context.Context, f *runFlags, cfg runner.Config, drv driver.Driver) error {
+func writeManifest(ctx context.Context, f *runFlags, cfg runner.Config) error {
 	ids := make([]string, 0, len(cfg.Scenarios))
 	for _, s := range cfg.Scenarios {
 		ids = append(ids, s.ID)
 	}
+	type arm struct {
+		Driver        string `json:"driver"`
+		DriverVersion string `json:"driver_version"`
+		Model         string `json:"model"`
+	}
+	arms := make([]arm, 0, len(cfg.Arms))
+	for _, a := range cfg.Arms {
+		arms = append(arms, arm{a.Driver.Name(), a.Driver.Version(ctx), a.Model})
+	}
 	m := map[string]any{
 		"schema": corpus.Schema, "started_at": time.Now().UTC(), "set": f.set, "scenarios": ids,
-		"driver": drv.Name(), "driver_version": drv.Version(ctx), "models": cfg.Models, "reps": f.reps,
+		"arms": arms, "reps": f.reps,
 		"parallel": f.parallel, "budget_usd": f.budget, "run_budget_usd": f.runBudget, "judge_model": f.judgeModel,
 		"timeout": f.timeout.String(), "kode_gopher": cfg.KodeGopherVersion,
 		"git": gitDescribe(ctx), "namespace": f.namespace,

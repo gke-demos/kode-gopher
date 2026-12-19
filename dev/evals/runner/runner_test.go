@@ -92,7 +92,7 @@ func TestBudget(t *testing.T) {
 }
 
 func TestRunID(t *testing.T) {
-	if got := RunID("oom", "claude-sonnet-5-5@20251001", 2); got != "oom.claude-sonnet-5-5-20251001.r2" {
+	if got := RunID("oom", "core-agent", "claude-sonnet-5-5@20251001", 2); got != "oom.core-agent.claude-sonnet-5-5-20251001.r2" {
 		t.Errorf("RunID = %q", got)
 	}
 }
@@ -138,6 +138,87 @@ func (f *fakeDriver) Run(_ context.Context, req driver.Request) (driver.Result, 
 	}, nil
 }
 
+func arms(d driver.Driver, models ...string) []Arm {
+	out, err := Arms([]driver.Driver{d}, models)
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+// namedDriver is a fakeDriver under another name.
+type namedDriver struct {
+	fakeDriver
+	name string
+}
+
+func (n *namedDriver) Name() string { return n.name }
+
+func TestArms(t *testing.T) {
+	claude, core := &namedDriver{name: "claude"}, &namedDriver{name: "core-agent"}
+	got, err := Arms([]driver.Driver{claude, core}, []string{"claude-haiku-4-5", "core-agent:gemini-4-hydrogen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, a := range got {
+		names = append(names, a.Driver.Name()+"/"+a.Model)
+	}
+	if want := []string{"claude/claude-haiku-4-5", "core-agent/claude-haiku-4-5", "core-agent/gemini-4-hydrogen"}; !slices.Equal(names, want) {
+		t.Errorf("Arms = %v, want %v", names, want)
+	}
+	if _, err := Arms([]driver.Driver{claude}, []string{"core-agent:gemini-4-hydrogen"}); err == nil {
+		t.Error("a model pinned to a driver that isn't selected must be refused")
+	}
+	// claude-code is claude's alias; a prefix that names no driver is part
+	// of the model id (Bedrock's ...-v1:0).
+	got, err = Arms([]driver.Driver{claude, core}, []string{"claude-code:m1", "anthropic.claude-x-v1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names = nil
+	for _, a := range got {
+		names = append(names, a.Driver.Name()+"/"+a.Model)
+	}
+	if want := []string{"claude/m1", "claude/anthropic.claude-x-v1:0", "core-agent/anthropic.claude-x-v1:0"}; !slices.Equal(names, want) {
+		t.Errorf("Arms = %v, want %v", names, want)
+	}
+	for _, bad := range []string{"", "core-agent:"} {
+		if _, err := Arms([]driver.Driver{claude, core}, []string{bad}); err == nil {
+			t.Errorf("empty model %q must be refused", bad)
+		}
+	}
+}
+
+// TestMCPServerEnv: k8s scenarios get no Google credentials (an empty
+// HOME, ADC variables blanked); gcp scenarios get the operator's HOME,
+// where kode-gopher finds local ADC to forward.
+func TestMCPServerEnv(t *testing.T) {
+	e := &eval{cfg: Config{Server: Server{KodeGopher: "/kg", Tap: "/tap", Namespace: "ns", Kubeconfig: "/kc",
+		EmptyHome: "/empty", Home: "/home/op", Project: "p"}}}
+	k8s := e.mcpServer(testScenario("crash"), "/run")
+	if k8s.Env["HOME"] != "/empty" || k8s.Env["GOOGLE_APPLICATION_CREDENTIALS"] != "" || k8s.Env["CLOUDSDK_CONFIG"] != "" {
+		t.Errorf("k8s env = %v", k8s.Env)
+	}
+	if _, ok := k8s.Env["GOOGLE_APPLICATION_CREDENTIALS"]; !ok {
+		t.Error("k8s env must blank GOOGLE_APPLICATION_CREDENTIALS, not leave it inherited")
+	}
+	// The tap applies the same env itself, before the server command.
+	args := strings.Join(k8s.Args, " ")
+	sep := strings.Index(args, " -- ")
+	for _, want := range []string{"--env GOOGLE_APPLICATION_CREDENTIALS= ", "--env HOME=/empty ", "--env KUBECONFIG=/kc "} {
+		if i := strings.Index(args, want); i < 0 || i > sep {
+			t.Errorf("tap args lack %q before --: %s", want, args)
+		}
+	}
+	g := testScenario("bucket")
+	g.Set = scenario.SetGCP
+	gcp := e.mcpServer(g, "/run")
+	if gcp.Env["HOME"] != "/home/op" || gcp.Env["GOOGLE_CLOUD_PROJECT"] != "p" || !slices.Contains(gcp.Args, "--project=p") {
+		t.Errorf("gcp server = %v %v", gcp.Args, gcp.Env)
+	}
+}
+
 type fakeTarget struct {
 	mu         sync.Mutex
 	reverted   []string
@@ -177,7 +258,7 @@ func TestRun(t *testing.T) {
 	tgt := &fakeTarget{fail: map[string]bool{"broken": true}}
 	cfg := Config{
 		Scenarios: []*scenario.Scenario{testScenario("broken"), testScenario("crash")},
-		Driver:    drv, Models: []string{"m1", "m2"}, Reps: 2, Parallel: 2,
+		Arms:      arms(drv, "m1", "m2"), Reps: 2, Parallel: 2,
 		BudgetUSD: 10, RunBudgetUSD: 1, Timeout: time.Minute, Out: out, Target: tgt,
 		Server: Server{KodeGopher: "/bin/kode-gopher", Tap: "/bin/kode-eval", Namespace: "kode-eval", Kubeconfig: "/kc", EmptyHome: "/empty"},
 		Vars:   map[string]string{"project": ""},
@@ -230,20 +311,20 @@ func TestRun(t *testing.T) {
 		t.Errorf("calls = %d, %v", len(calls), err)
 	}
 
-	snip := filepath.Join(out, "runs", "crash.m1.r1", "snippets", "001-ok")
+	snip := filepath.Join(out, "runs", "crash.fake.m1.r1", "snippets", "001-ok")
 	for _, want := range []string{"main.go", filepath.Join("helper", "helper.go")} {
 		if _, err := os.Stat(filepath.Join(snip, want)); err != nil {
 			t.Errorf("snippet file %s: %v", want, err)
 		}
 	}
 	// snippets/001-ok/../../escape.go would land in the run dir.
-	for _, p := range []string{filepath.Join(out, "runs", "crash.m1.r1", "escape.go"), filepath.Join(snip, "abs")} {
+	for _, p := range []string{filepath.Join(out, "runs", "crash.fake.m1.r1", "escape.go"), filepath.Join(snip, "abs")} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("a model-supplied path escaped the snippet dir: %s", p)
 		}
 	}
 	md, _ := os.ReadFile(filepath.Join(out, "summary.md"))
-	if !strings.Contains(string(md), "crash.m2.r2") || !strings.Contains(string(md), "setup_failed") {
+	if !strings.Contains(string(md), "crash.fake.m2.r2") || !strings.Contains(string(md), "setup_failed") {
 		t.Errorf("summary.md:\n%s", md)
 	}
 }
@@ -254,7 +335,7 @@ func TestRunBudgetSkips(t *testing.T) {
 	// than being skipped (an early bug); the fourth can never fit
 	// ($0.15 spent + $0.40 > $0.50) and is skipped.
 	cfg := Config{
-		Scenarios: []*scenario.Scenario{testScenario("crash")}, Driver: &fakeDriver{}, Models: []string{"m"},
+		Scenarios: []*scenario.Scenario{testScenario("crash")}, Arms: arms(&fakeDriver{}, "m"),
 		Reps: 4, Parallel: 3, BudgetUSD: 0.5, RunBudgetUSD: 0.4, Out: t.TempDir(), Target: &fakeTarget{},
 	}
 	sum, err := Run(context.Background(), cfg)
@@ -278,7 +359,7 @@ func TestRunBudgetSkips(t *testing.T) {
 // reservation, so the budget can't be overrun by timeouts.
 func TestRunKilled(t *testing.T) {
 	cfg := Config{
-		Scenarios: []*scenario.Scenario{testScenario("crash")}, Driver: &fakeDriver{killed: true}, Models: []string{"m"},
+		Scenarios: []*scenario.Scenario{testScenario("crash")}, Arms: arms(&fakeDriver{killed: true}, "m"),
 		Reps: 3, Parallel: 1, BudgetUSD: 1, RunBudgetUSD: 0.4, Out: t.TempDir(), Target: &fakeTarget{},
 	}
 	sum, err := Run(context.Background(), cfg)
@@ -305,7 +386,7 @@ func TestRunKilled(t *testing.T) {
 func TestRunRevertFailure(t *testing.T) {
 	drv := &fakeDriver{}
 	cfg := Config{
-		Scenarios: []*scenario.Scenario{testScenario("a"), testScenario("b")}, Driver: drv, Models: []string{"m"},
+		Scenarios: []*scenario.Scenario{testScenario("a"), testScenario("b")}, Arms: arms(drv, "m"),
 		Reps: 1, Parallel: 1, Out: t.TempDir(), Target: &fakeTarget{revertFail: map[string]bool{"a": true}},
 	}
 	sum, err := Run(context.Background(), cfg)
@@ -322,7 +403,7 @@ func TestRunRevertFailure(t *testing.T) {
 }
 
 func TestConfigValidate(t *testing.T) {
-	c := Config{Scenarios: []*scenario.Scenario{testScenario("a")}, Models: []string{"m"}, Reps: 1, Parallel: 1, BudgetUSD: 5}
+	c := Config{Scenarios: []*scenario.Scenario{testScenario("a")}, Arms: arms(&fakeDriver{}, "m"), Reps: 1, Parallel: 1, BudgetUSD: 5}
 	if c.validate() == nil {
 		t.Error("a total budget without a per-run budget must be refused")
 	}
@@ -339,7 +420,7 @@ func TestConfigValidate(t *testing.T) {
 		t.Error("a per-run budget plus the judge reserve over the total must be refused")
 	}
 	c.Judge = nil
-	c.RunBudgetUSD, c.Models = 1, []string{"sonnet", "sonnet"}
+	c.RunBudgetUSD, c.Arms = 1, arms(&fakeDriver{}, "sonnet", "sonnet")
 	if c.validate() == nil {
 		t.Error("duplicate models must be refused")
 	}

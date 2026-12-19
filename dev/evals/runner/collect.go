@@ -50,7 +50,7 @@ func collectCalls(dir string, j job) ([]corpus.Call, string) {
 	execs := 0
 	for _, rec := range recs {
 		c := corpus.FromTap(rec)
-		c.RunID, c.Scenario, c.Model = j.id, j.s.ID, j.model
+		c.RunID, c.Scenario, c.Driver, c.Model = j.id, j.s.ID, j.driver.Name(), j.model
 		if c.Tool == corpus.ExecTool {
 			execs++
 		}

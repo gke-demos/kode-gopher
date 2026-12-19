@@ -18,6 +18,10 @@ package tap
 
 import (
 	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -89,5 +93,28 @@ func TestPumpForwardsUnchanged(t *testing.T) {
 	}
 	if len(seen) != 3 || len(seen[1]) != len(long)+1 {
 		t.Errorf("inspected %d lines", len(seen))
+	}
+}
+
+// TestWaitDoneZombie: a killed tap its parent hasn't reaped yet still
+// answers signal 0; WaitDone must see it as gone, not wait out the
+// timeout.
+func TestWaitDoneZombie(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "tap.jsonl")
+	cmd := exec.Command("sh", "-c", "exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Wait() }() // reap it at the end
+	if err := os.WriteFile(PIDFile(logPath), []byte(strconv.Itoa(cmd.Process.Pid)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // it exits, unreaped
+	start := time.Now()
+	if got := WaitDone(logPath, 5*time.Second); got != Gone {
+		t.Fatalf("WaitDone = %v, want Gone", got)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("WaitDone took %s for a zombie", d)
 	}
 }

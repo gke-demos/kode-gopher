@@ -162,7 +162,10 @@ func (c *Claude) Run(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	res.Duration = elapsed
+	res.Duration, res.Provider = elapsed, claudeProvider(cmd.Env)
+	for i := range res.ToolUses {
+		res.ToolUses[i].Name = stripServer(res.ToolUses[i].Name, req.Server.Name)
+	}
 	switch {
 	case waitErr != nil && errors.Is(ctx.Err(), context.DeadlineExceeded):
 		res.Status, res.Error = corpus.StatusTimeout, fmt.Sprintf("killed after %s", req.Timeout)
@@ -170,6 +173,20 @@ func (c *Claude) Run(ctx context.Context, req Request) (Result, error) {
 		res.Status, res.Error = corpus.StatusError, fmt.Sprintf("%v: %s", waitErr, tail(stderr.String(), 500))
 	}
 	return res, nil
+}
+
+// claudeProvider names the model API Claude Code uses, as core-agent
+// names its providers.
+func claudeProvider(env []string) string {
+	for _, kv := range env {
+		switch {
+		case strings.HasPrefix(kv, "CLAUDE_CODE_USE_VERTEX=") && kv != "CLAUDE_CODE_USE_VERTEX=" && kv != "CLAUDE_CODE_USE_VERTEX=0":
+			return "anthropic-vertex"
+		case strings.HasPrefix(kv, "CLAUDE_CODE_USE_BEDROCK=") && kv != "CLAUDE_CODE_USE_BEDROCK=" && kv != "CLAUDE_CODE_USE_BEDROCK=0":
+			return "bedrock"
+		}
+	}
+	return "anthropic"
 }
 
 func tail(s string, n int) string {

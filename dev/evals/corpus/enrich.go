@@ -84,6 +84,12 @@ func FromTap(rec tap.Record) Call {
 		return c
 	}
 	fillExecOutput(&c, &out)
+	// kode-gopher's "exit 0 reported as an error" case: the program ran
+	// and exited 0, but its result.json was unusable or had no kind (a
+	// verbatim program writing raw JSON without the {kind, value}
+	// envelope). A snippet returning an error on purpose has kind
+	// "error" and isn't counted.
+	c.ExitZeroError = out.Phase == "run" && out.ExitCode == 0 && c.IsError && (out.Result == nil || out.Result.Kind == "")
 	return c
 }
 
@@ -196,11 +202,14 @@ func inspectGo(files map[string]string) (imports []string, pkg string, lines int
 // Call.Attempt). calls must be in Seq order.
 func Annotate(calls []Call) {
 	var prev *Call
+	n := 0
 	for i := range calls {
 		c := &calls[i]
 		if c.Tool != ExecTool {
 			continue
 		}
+		n++
+		c.ExecIndex = n
 		c.Attempt, c.RetryOf = 1, 0
 		if prev != nil && prev.Outcome != OutcomeOK {
 			c.Attempt, c.RetryOf = prev.Attempt+1, prev.Seq

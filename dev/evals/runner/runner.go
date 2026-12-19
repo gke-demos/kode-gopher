@@ -29,6 +29,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -81,13 +82,54 @@ type Server struct {
 	Project string
 	// EmptyHome is a directory with no ADC in it, the k8s set's HOME.
 	EmptyHome string
+	// Home is the operator's HOME, the gcp set's (kode-gopher forwards
+	// the ADC under it). Set explicitly: a driver may run the agent, and
+	// so the server it starts, with a scratch HOME.
+	Home string
+}
+
+// Arm is one driver with one model. Every scenario runs every arm Reps
+// times.
+type Arm struct {
+	Driver driver.Driver
+	Model  string
+}
+
+// Arms crosses drivers with models. A model written driver:model runs on
+// that driver only (core-agent:gemini-4-hydrogen); others run on all. The
+// prefix is a pin only when it names a driver, so model ids that contain
+// a colon (Bedrock's ...-v1:0) pass through.
+func Arms(drivers []driver.Driver, models []string) ([]Arm, error) {
+	var arms []Arm
+	for _, m := range models {
+		pin, model, pinned := strings.Cut(m, ":")
+		if pin == "claude-code" {
+			pin = "claude"
+		}
+		if !pinned || !driver.Known(pin) {
+			pin, model, pinned = "", m, false
+		}
+		if model == "" {
+			return nil, fmt.Errorf("model %q is empty", m)
+		}
+		found := false
+		for _, d := range drivers {
+			if !pinned || d.Name() == pin {
+				arms = append(arms, Arm{Driver: d, Model: model})
+				found = true
+			}
+		}
+		if pinned && !found {
+			return nil, fmt.Errorf("model %q names driver %q, which isn't in --driver", m, pin)
+		}
+	}
+	return arms, nil
 }
 
 // Config is one eval invocation.
 type Config struct {
 	Scenarios []*scenario.Scenario
-	Driver    driver.Driver
-	Models    []string
+	Arms      []Arm
 	Reps      int
 	Parallel  int
 	// BudgetUSD caps the whole eval (0 = none); RunBudgetUSD each run.
@@ -121,16 +163,16 @@ func (c *Config) validate() error {
 	if len(c.Scenarios) == 0 {
 		errs = append(errs, errors.New("no scenarios selected"))
 	}
-	if len(c.Models) == 0 {
-		errs = append(errs, errors.New("no models"))
+	if len(c.Arms) == 0 {
+		errs = append(errs, errors.New("no driver and model to run"))
 	}
 	seen := map[string]string{}
-	for _, m := range c.Models {
-		id := RunID("x", m, 1)
+	for _, a := range c.Arms {
+		id := RunID("x", a.Driver.Name(), a.Model, 1)
 		if prev, dup := seen[id]; dup {
-			errs = append(errs, fmt.Errorf("models %q and %q give the same run ids", prev, m))
+			errs = append(errs, fmt.Errorf("%s and %s/%s give the same run ids", prev, a.Driver.Name(), a.Model))
 		}
-		seen[id] = m
+		seen[id] = a.Driver.Name() + "/" + a.Model
 	}
 	if c.Reps < 1 || c.Parallel < 1 {
 		errs = append(errs, errors.New("reps and parallel must be at least 1"))
@@ -228,17 +270,18 @@ func (e *eval) logf(format string, args ...any) {
 }
 
 type job struct {
-	s     *scenario.Scenario
-	model string
-	rep   int
-	id    string
+	s      *scenario.Scenario
+	driver driver.Driver
+	model  string
+	rep    int
+	id     string
 }
 
 func (e *eval) jobs(s *scenario.Scenario) []job {
 	var out []job
-	for _, m := range e.cfg.Models {
+	for _, a := range e.cfg.Arms {
 		for r := 1; r <= e.cfg.Reps; r++ {
-			out = append(out, job{s: s, model: m, rep: r, id: RunID(s.ID, m, r)})
+			out = append(out, job{s: s, driver: a.Driver, model: a.Model, rep: r, id: RunID(s.ID, a.Driver.Name(), a.Model, r)})
 		}
 	}
 	return out
@@ -246,10 +289,12 @@ func (e *eval) jobs(s *scenario.Scenario) []job {
 
 var slugRE = regexp.MustCompile(`[^a-zA-Z0-9.-]+`)
 
-// RunID names a run: <scenario>.<model>.r<rep>, filesystem-safe.
-func RunID(scenarioID, model string, rep int) string {
-	return fmt.Sprintf("%s.%s.r%d", scenarioID, strings.Trim(slugRE.ReplaceAllString(model, "-"), "-"), rep)
+// RunID names a run: <scenario>.<driver>.<model>.r<rep>, filesystem-safe.
+func RunID(scenarioID, driverName, model string, rep int) string {
+	return fmt.Sprintf("%s.%s.%s.r%d", scenarioID, slug(driverName), slug(model), rep)
 }
+
+func slug(s string) string { return strings.Trim(slugRE.ReplaceAllString(s, "-"), "-") }
 
 // scenario sets one scenario up, runs its jobs, and reverts it.
 func (e *eval) scenario(ctx context.Context, s *scenario.Scenario) {
@@ -362,7 +407,7 @@ func (e *eval) charge(r corpus.Run) float64 {
 
 func (e *eval) skeleton(j job, status, msg string) corpus.Run {
 	return corpus.Run{
-		RunID: j.id, Scenario: j.s.ID, Set: j.s.Set, Tags: j.s.Tags, Driver: e.cfg.Driver.Name(),
+		RunID: j.id, Scenario: j.s.ID, Set: j.s.Set, Tags: j.s.Tags, Driver: j.driver.Name(),
 		Model: j.model, Rep: j.rep, KodeGopher: e.cfg.KodeGopherVersion, StartedAt: time.Now().UTC(),
 		Status: status, Error: msg, Grade: corpus.Grade{Method: "none", Reason: status},
 	}
@@ -403,6 +448,9 @@ func (e *eval) mcpServer(s *scenario.Scenario, dir string) driver.MCPServer {
 	if s.Set == scenario.SetGCP {
 		args = append(args, "--project="+sv.Project)
 		env["GOOGLE_CLOUD_PROJECT"] = sv.Project
+		if sv.Home != "" {
+			env["HOME"] = sv.Home
+		}
 	} else {
 		// No Google credentials for k8s scenarios: kode-gopher forwards
 		// local ADC by default, which the model must not get.
@@ -411,20 +459,32 @@ func (e *eval) mcpServer(s *scenario.Scenario, dir string) driver.MCPServer {
 			env[k] = ""
 		}
 	}
+	// The tap applies the env itself too (see cmd tap's serverEnv), so the
+	// server's isolation doesn't rest on the harness's env merge.
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	tapArgs := []string{args[0], args[1], args[2]} // tap --log <file>
+	for _, k := range keys {
+		tapArgs = append(tapArgs, "--env", k+"="+env[k])
+	}
+	args = append(tapArgs, args[3:]...)
 	return driver.MCPServer{Name: ServerName, Command: sv.Tap, Args: args, Env: env}
 }
 
 // runOne runs one agent and assembles its Run and Calls.
 func (e *eval) runOne(ctx context.Context, j job) (corpus.Run, []corpus.Call) {
 	r := e.skeleton(j, corpus.StatusOK, "")
-	r.DriverVersion = e.cfg.Driver.Version(ctx)
+	r.DriverVersion = j.driver.Version(ctx)
 	dir := filepath.Join(e.cfg.Out, "runs", j.id)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		r.Status, r.Error = corpus.StatusError, err.Error()
 		return r, nil
 	}
 	e.logf("   %s: start", j.id)
-	res, err := e.cfg.Driver.Run(ctx, driver.Request{
+	res, err := j.driver.Run(ctx, driver.Request{
 		RunID: j.id, Model: j.model, System: j.s.System, Prompt: j.s.Prompt,
 		Server: e.mcpServer(j.s, dir), Workdir: dir, Transcript: filepath.Join(dir, "transcript.jsonl"),
 		BudgetUSD: e.cfg.RunBudgetUSD, Timeout: e.cfg.Timeout,
@@ -434,8 +494,12 @@ func (e *eval) runOne(ctx context.Context, j job) (corpus.Run, []corpus.Call) {
 		return r, nil
 	}
 	fillRun(&r, res)
-	if !tap.WaitDone(filepath.Join(dir, "tap.jsonl"), tapWait) {
+	switch tap.WaitDone(filepath.Join(dir, "tap.jsonl"), tapWait) {
+	case tap.Gone:
+		e.logf("   %s: the tap was killed before it finished; calls in flight at the kill are not in its log", j.id)
+	case tap.TimedOut:
 		e.logf("   %s: the tap did not finish within %s; its log may lack the last calls", j.id, tapWait)
+	case tap.Done:
 	}
 	calls, warn := collectCalls(dir, j)
 	if warn != "" {
@@ -456,7 +520,7 @@ func (e *eval) runOne(ctx context.Context, j job) (corpus.Run, []corpus.Call) {
 func fillRun(r *corpus.Run, res driver.Result) {
 	r.Status, r.Error, r.Answer = res.Status, res.Error, res.Answer
 	r.ModelResolved, r.Turns, r.CostUSD, r.Usage = res.ModelResolved, res.Turns, res.CostUSD, res.Usage
-	r.CostUnknown = !res.CostKnown
+	r.CostUnknown, r.Provider = !res.CostKnown, res.Provider
 	r.DurationS = res.Duration.Round(100 * time.Millisecond).Seconds()
 	r.ToolCalls = len(res.ToolUses)
 	r.ToolCallsByName = map[string]int{}

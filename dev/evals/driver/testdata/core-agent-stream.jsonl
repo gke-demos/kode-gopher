@@ -1,0 +1,12 @@
+{"type":"text_delta","text":"Let me look at the pods."}
+{"type":"tool_call","name":"kodegopher_execute_go_code","args":{"code":"package x"}}
+{"type":"tool_result","name":"kodegopher_execute_go_code","response":{"error":"build failed: undefined: foo"}}
+{"type":"text_delta","text":"Retrying."}
+{"type":"tool_call","name":"kodegopher_execute_go_code","args":{"code":"package x"}}
+{"type":"tool_result","name":"kodegopher_execute_go_code","response":{"output":"ok"}}
+{"type":"tool_call","name":"kodegopher_lookup_package_docs","args":{"package":"k8s.io/client-go/kubernetes"}}
+{"type":"tool_result","name":"kodegopher_lookup_package_docs","response":{"output":"docs"}}
+not json
+{"type":"text_delta","text":"The `api` deployment exits: "}
+{"type":"text_delta","text":"DATABASE_URL is not set."}
+{"type":"result","text":"Let me look at the pods.Retrying.The `api` deployment exits: DATABASE_URL is not set.","stop_reason":"stop","model":"claude-sonnet-5-5","usage":{"turns":4,"input_tokens":9000,"uncached_input_tokens":1200,"cached_input_tokens":7000,"cache_creation_input_tokens":800,"output_tokens":350,"thoughts_tokens":40,"cost_usd":0.042},"cost_usd":0.042}
