@@ -18,7 +18,7 @@ All notable changes to kode-gopher are recorded here. The format follows [Keep a
 
 ### Changed
 
-- **The `execute_go_code` tool description and the system prompt say when to use `sdk/gkeutil`.** Models rarely found the prewarmed helpers, because the description named them only as a way to keep results small. It now lists them by task, right after the package list, with call shapes that compile: `ScrubPodList` to summarize pods, `ScrubObject` to return an object, `ClusterLogs` for many log lines (with the `GetLogs`/`PodLogOptions` call that feeds it), and `DialClientset` to reach a GKE cluster through Google's API. It also says what they don't do: `ScrubPodList` leaves out a waiting container's previous exit, and `DialClientset` uses only Google credentials, never an in-cluster service-account token. See [MCP tools](https://gke-demos.github.io/kode-gopher/reference/tools/).
+- **The `execute_go_code` tool description and the system prompt say when to use `sdk/gkeutil`.** Models rarely found the prewarmed helpers, because the description named them only as a way to keep results small. It now lists them by task, right after the package list, with call shapes that compile: `ScrubPodList` to summarize pods, `ScrubObject` to return an object, `ClusterLogs` for many log lines (with the `GetLogs`/`PodLogOptions` call that feeds it), and `DialClientset` to reach a GKE cluster through Google's API. It also says what they don't do: `ScrubPodList` leaves out a waiting container's previous exit, and `DialClientset` uses only Google credentials, never an in-cluster service-account token. See [MCP tools](https://gke-demos.github.io/kode-gopher/reference/tools/). ([#106](https://github.com/gke-demos/kode-gopher/pull/106))
 
 ### Fixed
 
