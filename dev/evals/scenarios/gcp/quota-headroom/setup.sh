@@ -17,9 +17,15 @@
 set -euo pipefail
 p="${KODE_EVAL_project:?}"
 region="${KODE_EVAL_REGION:-us-central1}"
-rows="$(gcloud compute regions describe "$region" --project "$p" --flatten=quotas   --format='csv[no-heading](quotas.metric,quotas.usage,quotas.limit)'   | awk -F, '$3 > 0 && $2 / $3 > 0.5 {printf "%s %s/%s\n", $1, $2, $3}')"
+all="$(gcloud compute regions describe "$region" --project "$p" --flatten=quotas \
+  --format='csv[no-heading](quotas.metric,quotas.usage,quotas.limit)')"
+rows="$(awk -F, '$3 > 0 && $2 / $3 > 0.5 {printf "%s %s/%s\n", $1, $2, $3}' <<<"$all")"
+# The highest ratio, so the judge can check a "none are" answer's evidence.
+max="$(awk -F, '$3 > 0 {printf "%.4f %s %s/%s (%.0f%%)\n", $2 / $3, $1, $2, $3, 100 * $2 / $3}' <<<"$all" \
+  | sort -rn | head -1 | cut -d' ' -f2-)"
 {
   echo "region=$region"
+  echo "max=${max:-none reported}"
   if [[ -z "$rows" ]]; then
     echo "high_count=0"; echo "high=none"; echo "first_high="
   else

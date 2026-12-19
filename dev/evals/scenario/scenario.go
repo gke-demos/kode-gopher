@@ -21,8 +21,9 @@ limitations under the License.
 // A scenario is a directory holding scenario.yaml plus whatever files
 // it names (manifests, setup/verify/revert scripts). Prompt, truth and
 // fact patterns are Go text/templates over the run's variables: the
-// built-ins (namespace, project, cluster) and any KEY=VALUE lines the
-// setup script writes to $KODE_EVAL_VARS.
+// built-ins (namespace, project, and for the gke set cluster and
+// location) and any KEY=VALUE lines the setup script writes to
+// $KODE_EVAL_VARS.
 package scenario
 
 import (
@@ -48,15 +49,26 @@ const FileName = "scenario.yaml"
 
 // Sets a scenario can belong to. A set decides the system prompt and
 // what the runner needs: k8s and hard run against the eval's kind
-// cluster, gcp against a live Google Cloud project (opt-in, never in CI).
-// hard holds multi-namespace incidents whose cause a snapshot of the
-// symptom's spec and status doesn't show (timing, logs, interactions);
-// its facts need the LLM judge.
+// cluster, gcp against a live Google Cloud project, gke against a
+// dedicated GKE cluster that programs reach from outside, through the GKE
+// API (gcp and gke are opt-in, never in CI). hard holds multi-namespace
+// incidents whose cause a snapshot of the symptom's spec and status
+// doesn't show (timing, logs, interactions); its facts need the LLM judge.
 const (
 	SetK8s  = "k8s"
 	SetHard = "hard"
 	SetGCP  = "gcp"
+	SetGKE  = "gke"
 )
+
+// GKENamespacePrefix starts every gke scenario's namespace. The runner
+// deletes and recreates a scenario's namespace in the target cluster, so
+// on a real cluster it must be one only the eval uses.
+const GKENamespacePrefix = "kev-gke-"
+
+// ForwardsADC reports whether a set's runs get the operator's Google
+// credentials: the sets that read a live project.
+func ForwardsADC(set string) bool { return set == SetGCP || set == SetGKE }
 
 // Scenario is one eval task.
 type Scenario struct {
@@ -253,14 +265,22 @@ func (s *Scenario) Validate() error {
 	if !idRE.MatchString(s.ID) {
 		errs = append(errs, fmt.Errorf("id %q: want lowercase letters, digits and dashes", s.ID))
 	}
-	if s.Set != SetK8s && s.Set != SetHard && s.Set != SetGCP {
-		errs = append(errs, fmt.Errorf("set %q: want %q, %q or %q", s.Set, SetK8s, SetHard, SetGCP))
+	if s.Set != SetK8s && s.Set != SetHard && s.Set != SetGCP && s.Set != SetGKE {
+		errs = append(errs, fmt.Errorf("set %q: want %q, %q, %q or %q", s.Set, SetK8s, SetHard, SetGCP, SetGKE))
 	}
 	if strings.TrimSpace(s.Prompt) == "" {
 		errs = append(errs, errors.New("prompt is empty"))
 	}
 	if s.Set == SetGCP && (s.Namespace != "" || len(s.Setup.Apply) > 0) {
 		errs = append(errs, errors.New("gcp scenarios take no namespace or manifests"))
+	}
+	if s.Set == SetGKE && !strings.HasPrefix(s.Namespace, GKENamespacePrefix) {
+		errs = append(errs, fmt.Errorf("gke scenarios need a namespace starting %q", GKENamespacePrefix))
+	}
+	// A script could write outside the scenario's namespace in a real
+	// cluster; gke scenarios change only what their manifests create.
+	if s.Set == SetGKE && (s.Setup.Script != "" || s.Setup.Revert != "") {
+		errs = append(errs, errors.New("gke scenarios take manifests and a verify script only, no setup or revert script"))
 	}
 	if len(s.Setup.Apply) > 0 && s.Namespace == "" {
 		errs = append(errs, errors.New("setup.apply needs a namespace"))

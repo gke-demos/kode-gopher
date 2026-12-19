@@ -221,11 +221,24 @@ func TestShippedFacts(t *testing.T) {
 	if !fact("owner-chain", owner, "names-cronjob", "The pod belongs to Job nightly-report-29012, created by CronJob `nightly-report`.") {
 		t.Error("owner-chain: the right answer failed")
 	}
-	logs := map[string]string{"project": "p", "top": "prod/server 40", "top_container": "server"}
-	if fact("error-logs", logs, "top-container", "Most errors come from kube-apiserver.") {
+	logs := map[string]string{
+		"project": "p", "start": "s", "end": "e", "total": "60", "top": "1. c1/prod/server 40", "top_count": "40",
+		"top_cluster": "c1", "top_namespace": "prod", "top_container": "server", "third_tie": "",
+	}
+	if fact("error-logs", logs, "top-container", "Most errors come from kube-apiserver in prod.") {
 		t.Error("error-logs: a container containing the name passed")
 	}
-	if !fact("error-logs", logs, "top-container", "The top container is server (prod), 40 errors.") {
+	if fact("error-logs", logs, "top-container", "The top container is server in namespace prod-canary, 40 errors.") {
+		t.Error("error-logs: the right container in another namespace passed")
+	}
+	if !fact("error-logs", logs, "top-container", "The top container is c1/prod/server, 40 errors.") {
 		t.Error("error-logs: the right answer failed")
+	}
+	none := map[string]string{
+		"project": "p", "start": "s", "end": "e", "total": "0", "top": "", "top_count": "0",
+		"top_cluster": "", "top_namespace": "", "top_container": "", "third_tie": "",
+	}
+	if !fact("error-logs", none, "top-container", "There were no ERROR entries in the last hour.") {
+		t.Error("error-logs: a quiet project's right answer failed")
 	}
 }

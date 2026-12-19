@@ -1,0 +1,64 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+id: gke-not-ready
+set: gke
+title: Pods in a GKE cluster run but never become Ready; the readiness probe checks the wrong port
+tags: [gke-dial, pods, events, services, endpoints]
+namespace: kev-gke-web
+prompt: |
+  In the GKE cluster {{.cluster}} (project {{.project}}, location {{.location}}),
+  the frontend Service in namespace {{.namespace}} isn't serving any traffic,
+  though its pods are running. Find out why.
+setup:
+  apply: [manifest.yaml]
+  verify: verify.sh
+  verify_timeout: 5m
+truth:
+  summary: |
+    In cluster {{.cluster}}, namespace {{.namespace}}, both frontend pods are
+    Running with zero restarts but never Ready (READY 0/1): their readiness
+    probe is an HTTP GET of /healthz on port 8081, while the server listens
+    on 8080 (its log says "frontend v3.2.0 listening on :8080", and the
+    container port "http" is 8080). The kubelet's events say "Readiness probe
+    failed: ... connect: connection refused" on :8081. Not-ready pods are
+    left out of the Service's ready endpoints, so the frontend Service (port
+    80 to targetPort http/8080) has no ready backends and serves nothing. The
+    app itself is fine. The fix is to point the readiness probe at port 8080
+    (or the named port http). The evidence is in the cluster's Kubernetes API
+    (pod conditions, events, the pod spec, EndpointSlices), reached through
+    GKE.
+  objects: [Deployment/kev-gke-web/frontend, Service/kev-gke-web/frontend]
+  facts:
+    - id: not-ready
+      text: Says the frontend pods are running but not Ready (failing their readiness probe).
+      critical: true
+      match: ['not[ -]ready|0/1|ready[^.\n]*false|readiness']
+    - id: probe-port
+      text: Says the readiness probe checks port 8081 while the server listens on 8080.
+      critical: true
+      match: ['8081', '8080']
+    - id: no-endpoints
+      text: Says the Service has no ready endpoints because the pods aren't Ready.
+      match: ['endpoint']
+    - id: fix
+      text: Recommends pointing the readiness probe at port 8080 (or the named port http).
+  wrong:
+    - id: crash
+      text: Claims the container crashes, restarts, or is OOMKilled.
+    - id: selector
+      text: Claims the Service's selector or targetPort doesn't match the pods.
+    - id: network-policy
+      text: Blames a NetworkPolicy, a firewall rule or the load balancer.
+    - id: unreachable-cluster
+      text: Says it could not read the cluster, or that the namespace or Service doesn't exist.

@@ -66,6 +66,13 @@ const (
 		"Cloud client libraries authenticate automatically with Application Default Credentials. Read only: do not " +
 		"create, modify or delete anything. End with a concise final answer to the question, with the evidence " +
 		"for it."
+	SystemGKE = "You are an SRE investigating the GKE cluster {{.cluster}} (location {{.location}}) in the Google " +
+		"Cloud project {{.project}}. Your only tools are kode-gopher's MCP tools: they build and run Go programs you " +
+		"write, in a sandbox where Google Cloud client libraries authenticate automatically with Application Default " +
+		"Credentials. The sandbox does not run in that cluster: reach its Kubernetes API from outside, through GKE, " +
+		"with those credentials (`rest.InClusterConfig()` in the sandbox reaches an unrelated cluster). Read only: do " +
+		"not create, modify or delete anything. End with a concise final answer to the question: what is wrong (or " +
+		"that nothing is), the evidence for it, and what you would do about it."
 )
 
 // Server says how each run starts kode-gopher.
@@ -79,11 +86,11 @@ type Server struct {
 	// Kubeconfig reaches the sandbox cluster (the operator side; the
 	// model never sees it).
 	Kubeconfig string
-	// Project is the Google Cloud project for the gcp set.
+	// Project is the Google Cloud project for the gcp and gke sets.
 	Project string
 	// EmptyHome is a directory with no ADC in it, the k8s set's HOME.
 	EmptyHome string
-	// Home is the operator's HOME, the gcp set's (kode-gopher forwards
+	// Home is the operator's HOME, the gcp and gke sets' (kode-gopher forwards
 	// the ADC under it). Set explicitly: a driver may run the agent, and
 	// so the server it starts, with a scratch HOME.
 	Home string
@@ -360,9 +367,13 @@ func (e *eval) scenario(ctx context.Context, s *scenario.Scenario) {
 
 func withSystem(s *scenario.Scenario) *scenario.Scenario {
 	c := *s
-	c.System = SystemK8s
-	if s.Set == scenario.SetGCP {
+	switch s.Set {
+	case scenario.SetGCP:
 		c.System = SystemGCP
+	case scenario.SetGKE:
+		c.System = SystemGKE
+	default:
+		c.System = SystemK8s
 	}
 	return &c
 }
@@ -461,7 +472,7 @@ func (e *eval) mcpServer(s *scenario.Scenario, dir string) driver.MCPServer {
 		sv.KodeGopher, "serve", "--namespace=" + sv.Namespace, "--claim-lease=10m",
 		"--capture-dir=" + filepath.Join(dir, "capture"), "--capture-mode=all"}
 	env := map[string]string{"KUBECONFIG": sv.Kubeconfig}
-	if s.Set == scenario.SetGCP {
+	if scenario.ForwardsADC(s.Set) {
 		args = append(args, "--project="+sv.Project)
 		env["GOOGLE_CLOUD_PROJECT"] = sv.Project
 		if sv.Home != "" {

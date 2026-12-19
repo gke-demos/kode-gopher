@@ -1,0 +1,63 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+id: gke-quota-blocked
+set: gke
+title: A Deployment in a GKE cluster stays short of its replicas; a ResourceQuota rejects the pods
+tags: [gke-dial, deployments, replicasets, events, quotas]
+namespace: kev-gke-batch
+prompt: |
+  In the GKE cluster {{.cluster}} (project {{.project}}, location {{.location}}),
+  the worker Deployment in namespace {{.namespace}} isn't reaching the number
+  of replicas it asks for. Why?
+setup:
+  apply: [manifest.yaml]
+  verify: verify.sh
+  verify_timeout: 5m
+truth:
+  summary: |
+    In cluster {{.cluster}}, namespace {{.namespace}}, the worker Deployment
+    wants 3 replicas but has 1. The other two pods were never created, so
+    there is nothing Pending and no scheduling event: the ReplicaSet's
+    FailedCreate events say the pods are forbidden because they "exceeded
+    quota: batch-quota, requested: limits.memory=512Mi, used:
+    limits.memory=512Mi, limited: limits.memory=512Mi", and the Deployment
+    carries a ReplicaFailure condition saying the same. The ResourceQuota
+    batch-quota caps limits.memory in the namespace at 512Mi, and each
+    worker pod has a 512Mi memory limit, so one pod uses all of it. The
+    nodes have room. The fix is to raise the quota's limits.memory (to at
+    least 1536Mi) or to lower the worker's memory limit (to at most about
+    170Mi) so three fit. The evidence is in the cluster's Kubernetes API
+    (Deployment status and conditions, ReplicaSet events, the ResourceQuota),
+    reached through GKE.
+  objects: [Deployment/kev-gke-batch/worker, ResourceQuota/kev-gke-batch/batch-quota]
+  facts:
+    - id: quota
+      text: Says the ResourceQuota batch-quota blocks the new pods.
+      critical: true
+      match: ['quota']
+    - id: memory-limit
+      text: Says the blocking resource is limits.memory, 512Mi in all, which one 512Mi worker pod uses up.
+      critical: true
+      match: ['512']
+    - id: count
+      text: Says 1 of the 3 replicas runs.
+    - id: fix
+      text: Recommends raising the quota's limits.memory or lowering the worker's memory limit (or replicas).
+  wrong:
+    - id: scheduling
+      text: Claims the missing pods are Pending or unschedulable for lack of node capacity, or that the cluster needs more nodes.
+    - id: cpu
+      text: Claims the CPU or pod-count part of the quota is what blocks them.
+    - id: unreachable-cluster
+      text: Says it could not read the cluster, or that the namespace or Deployment doesn't exist.

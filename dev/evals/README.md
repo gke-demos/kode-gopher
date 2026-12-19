@@ -47,12 +47,12 @@ Use `bin/kode-eval run -h` to see all flags. The most-used ones:
 
 | Flag | Default | |
 |---|---|---|
-| `--set` | `k8s` | `k8s` or `hard` (the kind cluster; `hard` needs `--judge-model`), or `gcp` (a live project, opt-in) |
+| `--set` | `k8s` | `k8s` or `hard` (the kind cluster; `hard` needs `--judge-model`), `gcp` (a live project, opt-in) or `gke` (a dedicated GKE cluster, opt-in; see [gke set](#gke-set)) |
 | `--only` | whole set | comma-separated scenario ids |
 | `--driver` | `claude` | comma-separated harnesses: `claude` (Claude Code), `core-agent` |
 | `--models` | `claude-sonnet-5-5` | comma-separated model ids, each run on every driver; `driver:model` runs on one driver only, e.g. `core-agent:gemini-4-hydrogen` |
 | `--reps` | 1 | runs per scenario, driver and model |
-| `--claude-bin` / `--core-agent-bin` | on `PATH` | harness binaries; `CORE_AGENT_BIN` also sets core-agent's |
+| `--claude-bin` / `--core-agent-bin` | on `PATH` | harness binaries; `CORE_AGENT_BIN` also sets core-agent's. A core-agent too old for the driver's flags exits 2 with its usage text (`core-agent refused to start`); build a current one |
 | `--parallel` | 3 | concurrent runs; keep it at or below the warm pool (`WARM` in `up.sh`) |
 | `--budget` / `--run-budget` | 10 / 1.5 | total and per-run USD caps (see [Budget](#budget)) |
 | `--judge-model` | off | LLM judge; without it, grading is deterministic only |
@@ -114,7 +114,7 @@ For each scenario in turn:
 
 After each run the runner scans the run's files for credential-shaped
 text (OAuth access tokens, refresh tokens, private keys) and warns if it
-finds any. It doesn't rewrite them. On the gcp set a snippet can read the
+finds any. It doesn't rewrite them. On the gcp and gke sets a snippet can read the
 forwarded ADC file, so check the warning before sharing a corpus. The
 analyzer applies the same scan to the examples it prints and replaces
 any match with `[withheld: credential-shaped text]`.
@@ -235,10 +235,10 @@ so they have the same shape for every driver.
 
 ```yaml
 id: crashloop                 # lowercase, unique
-set: k8s                      # k8s | hard | gcp
+set: k8s                      # k8s | hard | gcp | gke
 title: one line
 tags: [pods, events, logs]    # the code shapes it exercises
-namespace: kev-crashloop      # k8s: created before setup, deleted on revert
+namespace: kev-crashloop      # k8s, gke: created before setup, deleted on revert
 prompt: |
   Something in the kev-crashloop namespace keeps restarting. ...
 setup:
@@ -260,7 +260,7 @@ truth:
 ```
 
 The prompt, truth text and match patterns are Go templates over the
-built-in variables `namespace` and `project`, plus whatever the setup
+built-in variables `namespace` and `project` (and on the gke set `cluster` and `location`), plus whatever the setup
 script wrote. `{{re .node}}` quotes a variable for use in a pattern.
 Scripts run with `KUBECONFIG`, `NS`, `SCENARIO_DIR`, `KODE_EVAL_VARS` and
 `KODE_EVAL_<var>` set. `TestShippedScenarios` loads and renders every
@@ -309,12 +309,83 @@ next scenario.
 
 **gcp set** (opt-in, never in CI): `gke-inventory` (Container API),
 `quota-headroom` (Compute regional quotas), `error-logs` (Cloud Logging).
-They need `--project` and `gcloud` for the read-only truth scripts. On this
-set kode-gopher forwards your local ADC into the sandbox, unrestricted,
-because forwarded credentials can't be narrowed to read-only scopes. The
-prompts ask for reads only, but nothing enforces that, so run this set
-only against a project where that's acceptable. Sandboxes still run on the
+They need `--project`, and `gcloud`, `curl` and `jq` for the read-only
+truth scripts. On this set kode-gopher forwards your local ADC into the
+sandbox, unrestricted, because forwarded credentials can't be narrowed to
+read-only scopes. The prompts ask for reads only, but nothing enforces
+that, so run this set only against a project where that's acceptable, and
+read the programs in `calls.jsonl` afterwards. Sandboxes still run on the
 kind cluster.
+
+Their truth comes from the live project at setup, so it drifts while the
+agents work; the truth summaries tell the judge how much drift to allow.
+`error-logs` takes its counts from Cloud Monitoring's
+`logging.googleapis.com/log_entry_count` metric rather than from reading
+entries: a busy project logs far more ERROR entries in an hour than a
+bounded `gcloud logging read` returns, and in a spot check the metric
+matched the Logging API's entries for the same window. The prompt names
+that window in absolute UTC times (the hour ending 5 minutes before
+setup), so every run counts the same hour however late it starts. The
+truth reads with your ADC, the identity the agent's programs use. Setup
+refuses to run when the leader isn't clearly ahead (the runner-up within
+20%). Agents that page through entries share the
+project's Cloud Logging read quota (60 requests a minute), so parallel
+runs starve each other; run `error-logs` with `--parallel 1` when you
+compare arms.
+
+### gke set
+
+The `gke` set breaks workloads in a dedicated GKE cluster and asks about
+them by project, location and cluster name. The sandboxes stay on the kind
+cluster, outside the GKE cluster, so a program has to reach the cluster's
+Kubernetes API through the GKE API with the forwarded ADC: that's what
+`sdk/gkeutil`'s `DialClientset` and `DialRESTConfig` do, and the
+analyzer's gkeutil section shows whether models find them. The sandbox's
+in-cluster token reads the kind cluster, where none of these namespaces
+exist. As on the gcp set, your ADC is forwarded unrestricted.
+
+The gke system prompt says the sandbox isn't in that cluster and that
+`rest.InClusterConfig()` reaches an unrelated one: without it a model
+reads the kind cluster, finds no such namespace and reports that. It
+doesn't name gkeutil; finding the helper is left to kode-gopher's own
+tool description, which is what the set measures.
+
+```bash
+# 1. The kind cluster for sandboxes, as for the k8s set.
+dev/evals/kind/up.sh
+
+# 2. The GKE cluster: kode-eval-gke, a small zonal Standard cluster in
+#    us-central1-a with the control-plane DNS endpoint on, labelled
+#    kode-eval=gke. It writes its own kubeconfig, .evals/gke/kubeconfig,
+#    and never touches your current context.
+PROJECT=<project> dev/evals/gke/up.sh
+
+# 3. Run.
+bin/kode-eval run --set gke --project <project> --driver claude,core-agent \
+  --models claude-sonnet-5-5,claude-haiku-4-5 --judge-model claude-sonnet-5-5
+
+# 4. Delete it (only a cluster carrying the label; gcloud asks first).
+PROJECT=<project> dev/evals/gke/down.sh
+```
+
+Setup and revert write to the GKE cluster: the runner creates and deletes
+each scenario's namespace there and applies its manifests. Before
+anything runs, `kode-eval` checks that `--gke-kubeconfig` (default
+`.evals/gke/kubeconfig`) has the current context gcloud gives that cluster,
+`gke_<project>_<location>_<cluster>`, and refuses otherwise; setup then
+uses a copy in the output dir holding only that context, so switching
+contexts or rerunning `up.sh` mid-run can't redirect it. gke scenario
+namespaces must start with `kev-gke-`, and gke scenarios take manifests
+and a read-only verify script only: no setup or revert script, which
+could write outside the namespace.
+`--gke-cluster` and `--gke-location` default to `up.sh`'s cluster; they
+also become the template variables `cluster` and `location`.
+
+| id | shape |
+|---|---|
+| `gke-bad-config` | crash loop: container logs, ConfigMap via `envFrom`, Services |
+| `gke-not-ready` | pods Running but not Ready: readiness probe, events, EndpointSlices |
+| `gke-quota-blocked` | Deployment short of replicas: ReplicaSet events, ResourceQuota |
 
 ## Grading
 
@@ -335,7 +406,7 @@ conclusion asserted, a critical fact marked absent). Otherwise it follows
 the deterministic check, and `method` says which one decided. Both are
 kept in the record. The patterns are a coarse fallback; they can't see
 negation ("not OOMKilled"), so use the judge for numbers you'll quote,
-and always for the gcp set.
+and always for the gcp and gke sets.
 
 ## Budget
 
