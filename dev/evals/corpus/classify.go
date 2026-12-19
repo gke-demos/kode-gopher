@@ -54,7 +54,7 @@ var buildRules = rules(
 	"syntax", `syntax error|expected '|expected declaration|non-declaration statement`,
 	"unused_import", `imported (as \w+ )?and not used`,
 	"unused_variable", `declared and not used`,
-	"no_field_or_method", `has no field or method|undefined \(type .* has no field or method`,
+	"no_field_or_method", `has no field or method|undefined \(type .* has no field or method|unknown field \S+ in struct literal`,
 	"undefined", `undefined: `,
 	"wrong_arg_count", `not enough arguments|too many arguments|not enough return values|too many return values`,
 	"assignment_mismatch", `assignment mismatch`,
@@ -63,10 +63,22 @@ var buildRules = rules(
 	"wrapper_contract", `func run|missing function body|redeclared in this block|main redeclared`,
 )
 
-// ClassifyBuild names the category of a phase=build stderr.
+// ClassifyBuild names the category of a phase=build stderr. Unused
+// imports count only when nothing else is wrong: kode-gopher repairs a
+// build that fails on imports alone, so one that still fails with an
+// unused import among other errors failed on the others.
 func ClassifyBuild(stderr string) string {
-	return first(buildRules, buildDiagnostics(stderr), "other")
+	diag := buildDiagnostics(stderr)
+	if rest := unusedImportRE.ReplaceAllString(diag, ""); rest != diag {
+		if kind := first(buildRules, rest, ""); kind != "" {
+			return kind
+		}
+	}
+	return first(buildRules, diag, "other")
 }
+
+// unusedImportRE matches a whole unused-import diagnostic line.
+var unusedImportRE = regexp.MustCompile(`(?m)^.*imported (as \w+ )?and not used.*$`)
 
 // tidyNoise matches the progress lines of the `go mod tidy` kode-gopher
 // runs when a build lacks a module. A successful tidy is followed by a

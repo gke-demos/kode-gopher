@@ -365,12 +365,15 @@ transcript parser test.
 
 ## Analyzer
 
-`kode-eval analyze [--format md|json] [--top N] [--min-runs N] <dir>...`
+`kode-eval analyze [--format md|json] [--top N] [--min-runs N] [--by-corpus] <dir>...`
 reads `runs.jsonl` and `calls.jsonl` from each directory and computes code
 features from the stored source, so the analysis can change without new
 runs. Build-failure categories are recomputed from the stored excerpts
 too. Run ids repeat across evals, so with several directories each run id
-is prefixed with `<n>-<dir name>/`. It reports:
+is prefixed with `<n>-<dir name>/`; `--by-corpus` splits the driver and
+model table by that prefix, to compare evals side by side. A build that
+failed with an unused import among other errors is counted under the
+other error, since kode-gopher repairs import-only failures. It reports:
 
 - an overview, per-scenario pass rates, and a table per driver and model
   (pass rate, agent cost, turns, exec calls, build errors, output tokens,

@@ -248,6 +248,12 @@ func TestClassifyBuild(t *testing.T) {
 		// compile error is what counts.
 		"go: finding module for package k8s.io/client-go/kubernetes\ngo: found k8s.io/client-go/kubernetes in k8s.io/client-go v0.35.0\n./main.go:9:12: undefined: foo": "undefined",
 		"go: finding module for package example.com/nope\ngo: example.com/nope: cannot find module providing package example.com/nope":                                  "missing_module",
+		// kode-gopher repairs import-only failures: an unused import
+		// beside another error is not what failed.
+		"./main.go:10:2: \"k8s.io/apimachinery/pkg/apis/meta/v1\" imported as metav1 and not used\n./main.go:29:3: unknown field Tail in struct literal of type \"k8s.io/api/core/v1\".PodLogOptions":                       "no_field_or_method",
+		"./main.go:9:2: \"k8s.io/api/apps/v1\" imported as appsv1 and not used\n./main.go:95:35: rs.Status.UpdatedReplicas undefined (type \"k8s.io/api/apps/v1\".ReplicaSetStatus has no field or method UpdatedReplicas)": "no_field_or_method",
+		"# kode_gopher_user\n./main.go:7:2: \"os\" imported and not used\n./main.go:8:2: \"fmt\" imported and not used":                                                                                                     "unused_import",
+		`./main.go:67:4: unknown field Tail in struct literal of type "k8s.io/api/core/v1".PodLogOptions`:                                                                                                                   "no_field_or_method",
 	} {
 		if got := ClassifyBuild(stderr); got != want {
 			t.Errorf("ClassifyBuild(%q) = %q, want %q", stderr, got, want)

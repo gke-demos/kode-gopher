@@ -45,6 +45,9 @@ type Options struct {
 	MinRuns int
 	// MinWindow and MaxWindow bound statement windows (default 3, 8).
 	MinWindow, MaxWindow int
+	// ByCorpus splits the driver and model table by corpus (the run id
+	// prefix Qualify adds), to compare evals side by side.
+	ByCorpus bool
 }
 
 func (o *Options) defaults(runsWithCode int) {
@@ -150,6 +153,8 @@ type ScenarioRow struct {
 
 // ArmRow is one driver and model's totals over the runs that started.
 type ArmRow struct {
+	// Corpus is set with Options.ByCorpus: the Qualify prefix.
+	Corpus string `json:"corpus,omitempty"`
 	Driver string `json:"driver"`
 	Model  string `json:"model"`
 	Runs   int    `json:"runs"`
@@ -197,7 +202,7 @@ func Analyze(runs []corpus.Run, calls []corpus.Call, opts Options) *Report {
 	r.Gkeutil = gkeutil(progs, calls)
 	r.Retries = retries(calls)
 	r.Scenarios = scenarios(runs)
-	r.Arms = arms(runs)
+	r.Arms = arms(runs, opts.ByCorpus)
 	r.Overview.Withheld = r.withholdSecrets()
 	return r
 }
@@ -574,7 +579,7 @@ func scenarios(runs []corpus.Run) []ScenarioRow {
 	return out
 }
 
-func arms(runs []corpus.Run) []ArmRow {
+func arms(runs []corpus.Run, byCorpus bool) []ArmRow {
 	type acc struct {
 		row        ArmRow
 		turns, out int64
@@ -583,10 +588,14 @@ func arms(runs []corpus.Run) []ArmRow {
 	by := map[string]*acc{}
 	var keys []string
 	for _, r := range runs {
-		k := r.Driver + "\x00" + r.Model
+		var cor string
+		if byCorpus {
+			cor, _, _ = strings.Cut(r.RunID, "/")
+		}
+		k := cor + "\x00" + r.Driver + "\x00" + r.Model
 		a := by[k]
 		if a == nil {
-			a = &acc{row: ArmRow{Driver: r.Driver, Model: r.Model}}
+			a = &acc{row: ArmRow{Corpus: cor, Driver: r.Driver, Model: r.Model}}
 			by[k] = a
 			keys = append(keys, k)
 		}
