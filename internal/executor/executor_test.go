@@ -87,6 +87,9 @@ func TestParseResult(t *testing.T) {
 		{"truncated JSON", big[:len(big)/2], "", "isn't valid JSON"},
 		{"not JSON", "Found 3 pods", "", "write a JSON value"},
 		{"custom envelope kind", `{"kind":"failed","message":"no pods"}`, "failed", ""},
+		// Data shaped like the envelope is read as one; the prompt tells
+		// programs to wrap such objects in {"kind":"ok","value":...}.
+		{"envelope-shaped data", `{"kind":"Pod","value":"x"}`, "Pod", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, msg := parseResult(tc.body)
@@ -544,15 +547,20 @@ func TestRunRetryThatFailsAgain(t *testing.T) {
 }
 
 // A rebuild that doesn't finish returns the first build's outcome, so
-// the model still sees its compiler errors; a dead session is returned
-// as an error, for the caller to reopen and rerun.
+// the model still sees its compiler errors. Once the repaired program
+// has started, a timeout is a run failure and goes back as an error,
+// not as the old compiler errors; a dead session and an error with no
+// known phase go back as errors too, for the caller to handle.
 func TestRunRetryErrors(t *testing.T) {
 	for name, tc := range map[string]struct {
-		retryErr error
-		wantErr  bool
+		retry   *sandbox.RunGoResult
+		err     error
+		wantErr error
 	}{
-		"timeout":      {retryErr: context.DeadlineExceeded},
-		"session dead": {retryErr: sandbox.ErrSessionDead, wantErr: true},
+		"build timeout": {retry: &sandbox.RunGoResult{Phase: "build", TimedOut: true}},
+		"run timeout":   {retry: &sandbox.RunGoResult{Phase: "run", TimedOut: true}, wantErr: context.DeadlineExceeded},
+		"session dead":  {err: sandbox.ErrSessionDead, wantErr: sandbox.ErrSessionDead},
+		"unknown phase": {err: errors.New("connection reset"), wantErr: errors.New("connection reset")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			calls := 0
@@ -561,12 +569,12 @@ func TestRunRetryErrors(t *testing.T) {
 				if calls == 1 {
 					return unusedOSBuildFail(), nil
 				}
-				return nil, tc.retryErr
+				return tc.retry, tc.err
 			}}
 			out, err := runWithSession(context.Background(), fs, Request{Reset: true, Files: map[string][]byte{"main.go": []byte(unusedOSSrc)}})
-			if tc.wantErr {
-				if !errors.Is(err, tc.retryErr) {
-					t.Fatalf("err = %v, want %v", err, tc.retryErr)
+			if tc.wantErr != nil {
+				if err == nil || (!errors.Is(err, tc.wantErr) && err.Error() != tc.wantErr.Error()) {
+					t.Fatalf("got outcome %+v, err %v; want error %v", out, err, tc.wantErr)
 				}
 				return
 			}

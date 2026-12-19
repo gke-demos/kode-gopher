@@ -238,10 +238,14 @@ func runWithSession(ctx context.Context, sess sessionRunner, req Request) (*Outc
 	retry.Files = fixed
 	out, err := runOnce(ctx, sess, retry)
 	if err != nil {
-		// A dead session goes back to the caller, which reopens one
-		// and runs the whole request again. Anything else (a timeout,
-		// say) shouldn't hide the compiler errors the model can act on.
-		if errors.Is(err, sandbox.ErrSessionDead) {
+		// A rebuild that didn't finish (a build timeout, say)
+		// shouldn't hide the compiler errors the model can act on, so
+		// the first outcome comes back. Any other failure goes to the
+		// caller as is: once the repaired program has started, its
+		// timeout is a run failure, not a build one, and a dead
+		// session is reopened and the request rerun by the caller.
+		var pe *phaseError
+		if !errors.As(err, &pe) || pe.phase != PhaseBuild || errors.Is(err, sandbox.ErrSessionDead) {
 			return nil, err
 		}
 		first.Warnings = append(first.Warnings, fmt.Sprintf("kode-gopher fixed the imports (%s) and built again, but that build didn't finish: %v", strings.Join(notes, "; "), err))
@@ -260,6 +264,16 @@ func runWithSession(ctx context.Context, sess sessionRunner, req Request) (*Outc
 	out.Repaired = true
 	return out, nil
 }
+
+// phaseError is a sandbox call that failed in a known phase. Its text
+// is "execute (<phase>): <err>".
+type phaseError struct {
+	phase Phase
+	err   error
+}
+
+func (e *phaseError) Error() string { return fmt.Sprintf("execute (%s): %v", e.phase, e.err) }
+func (e *phaseError) Unwrap() error { return e.err }
 
 // importFixWarning tells the model what importfix changed.
 func importFixWarning(notes []string) string {
@@ -306,7 +320,7 @@ func runSingleHop(ctx context.Context, sess sessionRunner, req Request, timeout 
 		return nil, err
 	}
 	if res.TimedOut {
-		return nil, fmt.Errorf("execute (%s): %w", res.Phase, context.DeadlineExceeded)
+		return nil, &phaseError{phase: Phase(res.Phase), err: context.DeadlineExceeded}
 	}
 
 	buildStdout, tidied, moved := parseBuildStdout(res.BuildStdout)
@@ -392,7 +406,7 @@ func runMultiHop(ctx context.Context, sess sessionRunner, req Request, timeout t
 		Timeout: timeout,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("execute (build): %w", err)
+		return nil, &phaseError{phase: PhaseBuild, err: err}
 	}
 	stdout, tidied, moved := parseBuildStdout(build.Stdout)
 	var warnings []string
@@ -420,7 +434,7 @@ func runMultiHop(ctx context.Context, sess sessionRunner, req Request, timeout t
 		Credentials: req.Credentials,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("execute (run): %w", err)
+		return nil, &phaseError{phase: PhaseRun, err: err}
 	}
 
 	// Phase 3: fetch the structured result and any bounded image

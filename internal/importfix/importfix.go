@@ -202,7 +202,7 @@ func fixFile(name string, src []byte, diags []diag) ([]byte, []string) {
 		return nil, nil
 	}
 	tf := fset.File(f.Pos())
-	edits, notes, ok := blanks(fset, tf, f, diags)
+	edits, notes, ok := blanks(fset, tf, f, src, diags)
 	if !ok {
 		return nil, nil
 	}
@@ -240,7 +240,7 @@ func fixFile(name string, src []byte, diags []diag) ([]byte, []string) {
 // keeps the package's init side effects, which an import can be there
 // for (`embed` for //go:embed, an image decoder, a client-go auth
 // plugin). ok is false if a reported spec can't be found.
-func blanks(fset *token.FileSet, tf *token.File, f *ast.File, diags []diag) ([]edit, []string, bool) {
+func blanks(fset *token.FileSet, tf *token.File, f *ast.File, src []byte, diags []diag) ([]edit, []string, bool) {
 	var edits []edit
 	var notes []string
 	for _, d := range diags {
@@ -251,7 +251,19 @@ func blanks(fset *token.FileSet, tf *token.File, f *ast.File, diags []diag) ([]e
 		if spec == nil {
 			return nil, nil, false
 		}
-		edits = append(edits, edit{start: tf.Offset(spec.Pos()), end: tf.Offset(spec.End()), text: "_ " + spec.Path.Value})
+		// An unnamed import gets `_ ` before its path. A named or dot
+		// import becomes `_ "path"` on the name's line, keeping any
+		// newline between name and path: a dot import may put `.` and
+		// the path on separate lines, and a lone `_` there would end
+		// the spec (Go inserts a semicolon after an identifier).
+		if spec.Name == nil {
+			at := tf.Offset(spec.Path.Pos())
+			edits = append(edits, edit{start: at, end: at, text: "_ "})
+		} else {
+			start, gapStart, end := tf.Offset(spec.Name.Pos()), tf.Offset(spec.Name.End()), tf.Offset(spec.Path.Pos())
+			newlines := strings.Repeat("\n", strings.Count(string(src[gapStart:end]), "\n"))
+			edits = append(edits, edit{start: start, end: tf.Offset(spec.Path.End()), text: "_ " + spec.Path.Value + newlines})
+		}
 		notes = append(notes, fmt.Sprintf("%s: unused import %q made blank (_ %q)", tf.Name(), d.unused, d.unused))
 	}
 	return edits, notes, true

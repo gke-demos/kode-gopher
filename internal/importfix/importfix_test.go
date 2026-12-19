@@ -195,3 +195,24 @@ func TestFixSpecWithCommentAndSemicolon(t *testing.T) {
 		t.Fatalf("fixed source fails to build:\n%s\n%s", out, fixed["main.go"])
 	}
 }
+
+// A dot import may put `.` and the path on separate lines; making it
+// blank must keep that newline, so later lines don't move.
+func TestFixMultilineDotImport(t *testing.T) {
+	src := "package main\n\nimport (\n\t\"fmt\"\n\t.\n\t\"os\"\n)\n\nfunc main() { fmt.Println(undefinedOnLine10) }\n"
+	stderr := goBuild(t, map[string][]byte{"main.go": []byte(src)})
+	if !strings.Contains(stderr, `main.go:5:2: "os" imported and not used`) {
+		t.Fatalf("precondition: %s", stderr)
+	}
+	// Only the unused import, so Fix acts.
+	fixed, _ := Fix(map[string][]byte{"main.go": []byte(src)}, "./main.go:5:2: \"os\" imported and not used\n")
+	if fixed == nil {
+		t.Fatal("Fix changed nothing")
+	}
+	if want := strings.Replace(src, "\t.\n\t\"os\"\n", "\t_ \"os\"\n\n", 1); string(fixed["main.go"]) != want {
+		t.Errorf("got %q, want %q", fixed["main.go"], want)
+	}
+	if out := goBuild(t, map[string][]byte{"main.go": fixed["main.go"]}); !strings.Contains(out, "main.go:9:27: undefined: undefinedOnLine10") {
+		t.Errorf("the remaining error should still be reported on line 9:\n%s", out)
+	}
+}

@@ -54,7 +54,7 @@ A file in `package main` with its own `func main()` runs as is. (A `package main
 {"kind": "ok", "value": ...}
 ```
 
-The file is read as that shape only when it's an object with a string `kind` and no keys other than `kind`, `value`, `message`, `stack` and `type`. Anything else, a Kubernetes object included, is the value.
+The file is read as that shape only when it's an object with a string `kind` and no keys other than `kind`, `value`, `message`, `stack` and `type`. Anything else, a Kubernetes object included, is the value. To return an object that does have only those keys as data, wrap it: `{"kind": "ok", "value": {...}}`.
 
 ## Several files
 
@@ -71,13 +71,13 @@ Packages in the [precompiled set](/reference/packages/) build in seconds. Any ot
 
 ## Automatic fixes
 
-kode-gopher fixes three mechanical mistakes itself, and lists each change in `warnings` so the model can fix its own code:
-- A file with no `package` clause gets one: the package of the other files, or `main`.
-- When a build fails only on imports, kode-gopher fixes them and builds again:
+kode-gopher fixes three mechanical mistakes in root files (the entry package) itself, and lists each change in `warnings` so the model can fix its own code. Helper packages in subdirectories are left as sent.
+- A root file with no `package` clause gets one: the package of the other root files, or `main`. If the other root files disagree, nothing is added.
+- When a build fails only on imports in root files, kode-gopher fixes them and builds again:
   - An import the compiler reports as unused becomes a blank import (`_ "os"`). That compiles, and it keeps any side effect the package has when it's loaded.
   - An undefined package name used as `name.Something` gets its import, if the name is a well-known one (`fmt`, `strings`, `json`, `corev1`, `metav1`, `appsv1` and the like).
 
-  If the build has any other error, kode-gopher changes nothing and returns the compiler's output as is.
+  If the build has any other error, or an error in a helper package, kode-gopher changes nothing and returns the compiler's output as is.
 
 The changes keep every line where it was, so line numbers in any remaining compiler errors still match the code the model sent. The second build is counted in `build_ms`, and `repaired` is `true` whenever kode-gopher changed the code.
 

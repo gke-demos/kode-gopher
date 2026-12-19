@@ -179,7 +179,7 @@ Use ` + "`lookup_package_docs`" + ` to check a function signature, method set or
    ` + "```" + `
    Your return value is JSON-marshaled into ` + "`result.value`" + `. Errors and panics land as ` + "`result.kind=error`" + ` / ` + "`result.kind=panic`" + `. The wrapper provides ` + "`func main()`" + ` — don't write one.
 
-2. **Full program mode**. ` + "`package main`" + ` with ` + "`func main()`" + `. Your code owns stdout/stderr. If you want a structured result, write JSON to ` + "`/app/.kode-gopher/result.json`" + ` before exiting: any JSON value becomes ` + "`result.value`" + `, or write ` + "`{\"kind\": \"error\", \"message\": ...}`" + ` to report a failure.
+2. **Full program mode**. ` + "`package main`" + ` with ` + "`func main()`" + `. Your code owns stdout/stderr. If you want a structured result, write JSON to ` + "`/app/.kode-gopher/result.json`" + ` before exiting: any JSON value becomes ` + "`result.value`" + `, or write ` + "`{\"kind\": \"error\", \"message\": ...}`" + ` to report a failure. An object whose only keys are ` + "`kind`" + `, ` + "`value`" + `, ` + "`message`" + `, ` + "`stack`" + ` or ` + "`type`" + ` is read as that envelope, so to return such an object as data, wrap it: ` + "`{\"kind\": \"ok\", \"value\": <object>}`" + `.
 
 **Multi-file** (` + "`files`" + ` arg): pass a ` + "`map[string]string`" + ` keyed by path. Root files (no ` + "`/`" + `) form the entry-point package. Subdirectory files are separate helper packages. The synthesized module name is ` + "`kode_gopher_user`" + `, so a helper at ` + "`helper/util.go`" + ` is imported as ` + "`kode_gopher_user/helper`" + `.
 
@@ -207,7 +207,7 @@ The sandbox has no Kubernetes service-account token, so ` + "`rest.InClusterConf
 
 The tool returns ` + "`phase`" + ` (build/run), ` + "`exit_code`" + `, ` + "`stdout`" + `, ` + "`stderr`" + `, and ` + "`result`" + ` (kind + value/message/stack). ` + "`IsError`" + ` is true when either the program crashed or ` + "`result.kind != \"ok\"`" + `.
 
-kode-gopher repairs two mechanical mistakes itself and lists each change in ` + "`warnings`" + `: a file with no package clause gets one, and a build that fails only on imports gets them fixed and is built again: an unused import becomes a blank import (` + "`_ \"os\"`" + `), and a missing well-known one (` + "`fmt`" + `, ` + "`strings`" + `, ` + "`corev1`" + `, ` + "`metav1`" + ` and the like) is added. Line numbers in later errors still match your source. Fix the imports in your own code too.
+kode-gopher repairs two mechanical mistakes in root files (keys without a ` + "`/`" + `) itself and lists each change in ` + "`warnings`" + `: a root file with no package clause gets one when the package is unambiguous, and a build whose every compiler error is in a root file and is either an unused import or a missing well-known package used as ` + "`name.X`" + ` (` + "`fmt`" + `, ` + "`strings`" + `, ` + "`corev1`" + `, ` + "`metav1`" + ` and the like) gets them fixed and is built again: an unused import becomes a blank import (` + "`_ \"os\"`" + `), and the missing one is added. Any other error, or any error in a helper package, leaves the code as you sent it. Line numbers in later errors still match your source. Fix the imports in your own code too.
 
 To return rendered charts or downloaded images without base64-bloating JSON, create ` + "`/app/.kode-gopher/attachments/`" + ` and write regular PNG, JPEG, or WebP files there (up to 8 images and 2 MiB total); ` + "`execute_go_code`" + ` surfaces them as native MCP ` + "`ImageContent`" + ` blocks alongside ` + "`attachments`" + ` metadata.
 `
@@ -259,7 +259,7 @@ Google Cloud calls authenticate automatically with Application Default Credentia
 
 Structured results are capped at 256 KiB (larger payloads are dropped with a warning). Filter, aggregate, and project API responses inside run(ctx) into small structs or slices rather than returning raw *pb structs or full Kubernetes objects (such as corev1.PodList with metadata.managedFields) verbatim; sdk/gkeutil provides DialClientset, ScrubPodList/ScrubObject, and ClusterLogs for GKE clusters and logs.
 
-If a build fails only on unused imports or a missing well-known import (fmt, strings, corev1, metav1, ...), kode-gopher blanks the unused ones (_ "path") or adds the missing ones, builds again, and lists each change in warnings; line numbers stay the same.
+If every compiler error is in a root file and is an unused import or a missing well-known package qualifier (fmt, strings, corev1, metav1, ...), kode-gopher blanks the unused ones (_ "path") or adds the missing ones, builds again, and lists each change in warnings; line numbers stay the same. Errors in helper packages you fix yourself.
 
 Image attachments: write PNG, JPEG, or WebP files under /app/.kode-gopher/attachments/ (up to 8 regular files, 2 MiB total) to return them as native MCP ImageContent blocks instead of base64-encoding images in JSON.` + "`" + `
 `
