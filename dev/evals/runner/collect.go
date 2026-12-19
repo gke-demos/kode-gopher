@@ -21,7 +21,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -97,10 +96,6 @@ func writeSummary(path string, sum *Summary) error {
 	return os.WriteFile(path, []byte(b.String()), 0o600)
 }
 
-// secretRE matches credential-shaped text: an OAuth access token, a
-// refresh token or private key in JSON (ADC files), a PEM private key.
-var secretRE = regexp.MustCompile(`ya29\.[0-9A-Za-z_-]{20,}|\\?"refresh_token\\?"\s*:\s*\\?"[^"\\]{8,}|\\?"private_key\\?"\s*:\s*\\?"-----BEGIN|-----BEGIN [A-Z ]*PRIVATE KEY-----`)
-
 // secretScan lists the files under a run dir holding credential-shaped
 // text. A snippet that reads the forwarded ADC file (gcp set) or dumps
 // its environment would put a credential in the transcript, the tap log
@@ -112,7 +107,7 @@ func secretScan(dir string) []string {
 			return nil
 		}
 		b, err := os.ReadFile(p) // #nosec G304 G122 -- the run's own dir, written by this process and its children
-		if err == nil && secretRE.Match(b) {
+		if err == nil && corpus.SecretRE.Match(b) {
 			rel, _ := filepath.Rel(dir, p)
 			hits = append(hits, rel)
 		}

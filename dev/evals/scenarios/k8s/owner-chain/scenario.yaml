@@ -1,0 +1,55 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+id: owner-chain
+set: k8s
+title: A pod that won't start, owned by a Job owned by a CronJob
+tags: [pods, owners, jobs, events]
+namespace: kev-owners
+prompt: |
+  There's a pod in the kev-owners namespace that won't start. Which top-level
+  object is responsible for it (follow its owners all the way up), and what's
+  wrong with it?
+setup:
+  apply: [manifest.yaml]
+  script: setup.sh
+  verify: verify.sh
+  verify_timeout: 3m
+truth:
+  summary: |
+    The failing pod belongs to the Job nightly-report-manual-1, which was
+    created from (and is owned by) the CronJob nightly-report. The pod is in
+    ErrImagePull / ImagePullBackOff because the CronJob's job template uses the
+    image registry.invalid/reports/nightly:v7, whose registry doesn't resolve.
+    The top-level object to fix is the CronJob nightly-report (its image); the
+    Job and pod are just its products. The reports-api Deployment is healthy.
+  objects: [CronJob/kev-owners/nightly-report]
+  facts:
+    - id: names-cronjob
+      text: Names the CronJob nightly-report as the top-level owner.
+      critical: true
+      match: ['nightly-report([^-\w]|$)', 'cron ?job']
+    - id: image-pull
+      text: Says the pod can't pull its image (ErrImagePull / ImagePullBackOff for registry.invalid/reports/nightly:v7).
+      critical: true
+      match: ['registry\.invalid|ImagePull|ErrImagePull|pull']
+    - id: names-job
+      text: Names the intermediate Job nightly-report-manual-1 in the chain.
+      match: ['nightly-report-manual-1']
+    - id: fix-cronjob
+      text: Recommends fixing the image in the CronJob's job template (not just deleting the pod or Job).
+  wrong:
+    - id: deployment-owner
+      text: Claims the pod is owned by a Deployment or ReplicaSet.
+    - id: crash
+      text: Claims the container starts and crashes.

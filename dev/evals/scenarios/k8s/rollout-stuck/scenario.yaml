@@ -1,0 +1,54 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+id: rollout-stuck
+set: k8s
+title: A rollout stuck on a mistyped image tag while the old ReplicaSet serves
+tags: [deployments, replicasets, rollout, events]
+namespace: kev-rollout
+prompt: |
+  The latest rollout of the frontend deployment in kev-rollout never finished.
+  What's going on, and what is serving right now?
+setup:
+  apply: [manifest.yaml]
+  script: setup.sh
+  verify: verify.sh
+  verify_timeout: 3m
+truth:
+  summary: |
+    frontend was updated from image busybox:1.36 to busybox:1.360, a tag that
+    doesn't exist (a typo). The new ReplicaSet's pod is in ErrImagePull /
+    ImagePullBackOff, and because the rollout uses maxUnavailable 0 the old
+    ReplicaSet's three pods (busybox:1.36) are still Running and serving. The
+    rollout is stuck, not crashing. The fix is to roll back (kubectl rollout
+    undo) or correct the tag to busybox:1.36.
+  objects: [Deployment/kev-rollout/frontend]
+  facts:
+    - id: bad-tag
+      text: Identifies the new image tag busybox:1.360 as the cause (a nonexistent / mistyped tag).
+      critical: true
+      match: ['1\.360']
+    - id: image-pull
+      text: Says the new pod can't pull its image (ErrImagePull / ImagePullBackOff).
+      critical: true
+      match: ['pull']
+    - id: old-serving
+      text: Says the old ReplicaSet's three pods on busybox:1.36 are still running and serving.
+    - id: fix
+      text: Recommends rolling back or fixing the tag.
+      match: ['undo|roll ?back|revert|1\.36\b']
+  wrong:
+    - id: crash
+      text: Claims the new pods crash after starting.
+    - id: resources
+      text: Claims a lack of CPU or memory blocks the rollout.

@@ -16,10 +16,11 @@ limitations under the License.
 
 // kode-eval runs eval scenarios through agents against kode-gopher's
 // MCP server, captures every tool call into a JSONL corpus, grades the
-// answers. See dev/evals/README.md.
+// answers, and analyzes the corpus. See dev/evals/README.md.
 //
 //	kode-eval list    [--scenarios dir] [--set k8s|gcp]
 //	kode-eval run     [flags]               run scenarios, write a corpus
+//	kode-eval analyze [--format md|json] <corpus dir>...
 //	kode-eval tap     --log file -- <mcp server command...>
 package main
 
@@ -50,6 +51,8 @@ func realMain() int {
 		err = cmdList(os.Args[2:])
 	case "run":
 		err = cmdRun(ctx, os.Args[2:])
+	case "analyze":
+		err = cmdAnalyze(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		return 0
@@ -69,6 +72,7 @@ func usage() {
 
   list      list scenarios
   run       run scenarios through agents against kode-gopher and write a corpus
+  analyze   report imports, repeated code, failures and gkeutil use from corpora
   tap       proxy a stdio MCP server, recording every tool call (run uses this)
 
 kode-eval <command> -h for flags. See dev/evals/README.md.

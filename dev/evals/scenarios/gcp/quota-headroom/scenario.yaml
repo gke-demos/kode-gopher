@@ -1,0 +1,37 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+id: quota-headroom
+set: gcp
+title: Find Compute Engine regional quotas near their limits
+tags: [gcp, compute-api, quotas]
+prompt: |
+  Which Compute Engine quotas in region {{.region}} of project {{.project}}
+  are above 50% of their limit? Give each metric with its usage and limit,
+  or say that none are.
+setup:
+  script: setup.sh
+truth:
+  summary: |
+    In {{.region}}, these quotas are above 50% of their limit (metric
+    usage/limit, from gcloud compute regions describe): {{.high}}.
+  facts:
+    - id: first-high
+      text: '{{if eq .high_count "0"}}Says no regional quota is above 50%.{{else}}Names {{.first_high}} as above 50%.{{end}}'
+      critical: true
+      match: ['{{if eq .high_count "0"}}\bno(ne)? (of the )?(quotas?|metrics?|regions?)\b|\bnone (are|is|exceed)|\ball[^.\n]*\b(below|under)\b{{else}}\b{{re .first_high}}\b{{end}}']
+    - id: all-high
+      text: 'Lists every quota above 50% with usage and limit: {{.high}}.'
+  wrong:
+    - id: invented
+      text: Reports a quota above 50% that isn't in this list {{.high}}.

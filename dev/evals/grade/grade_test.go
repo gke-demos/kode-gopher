@@ -190,3 +190,42 @@ func TestJudgeRetryCost(t *testing.T) {
 		t.Errorf("grade = %+v, want cost 0.11 (0.10 charged for the lost attempt)", g)
 	}
 }
+
+// TestShippedFacts runs the deterministic check on shipped scenarios with
+// answers a loose pattern used to pass.
+func TestShippedFacts(t *testing.T) {
+	all, err := scenario.LoadAll("../scenarios")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]*scenario.Scenario{}
+	for _, s := range all {
+		byID[s.ID] = s
+	}
+	fact := func(id string, vars map[string]string, factID, answer string) bool {
+		t.Helper()
+		s, ok := byID[id]
+		if !ok {
+			t.Fatalf("no scenario %s", id)
+		}
+		r, err := s.Render(vars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Deterministic(r, answer).Facts[factID]
+	}
+	owner := map[string]string{"namespace": "kev-owners"}
+	if fact("owner-chain", owner, "names-cronjob", "Owned by Job nightly-report-manual-1, a standalone job with no CronJob owner.") {
+		t.Error("owner-chain: a manual Job's name passed as the CronJob")
+	}
+	if !fact("owner-chain", owner, "names-cronjob", "The pod belongs to Job nightly-report-29012, created by CronJob `nightly-report`.") {
+		t.Error("owner-chain: the right answer failed")
+	}
+	logs := map[string]string{"project": "p", "top": "prod/server 40", "top_container": "server"}
+	if fact("error-logs", logs, "top-container", "Most errors come from kube-apiserver.") {
+		t.Error("error-logs: a container containing the name passed")
+	}
+	if !fact("error-logs", logs, "top-container", "The top container is server (prod), 40 errors.") {
+		t.Error("error-logs: the right answer failed")
+	}
+}
