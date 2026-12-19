@@ -16,6 +16,10 @@ All notable changes to kode-gopher are recorded here. The format follows [Keep a
 - **A `package main` file with `func run` and no `func main` runs as a snippet.** It used to be rejected as a full program without `main`. A `func run` whose parameter or result count the wrapper can't call is now reported against the submitted file, instead of as a compile error inside the generated wrapper. ([#105](https://github.com/gke-demos/kode-gopher/pull/105))
 - **A Go file with no `package` clause gets one.** It takes the other root files' package, or `main`, and goes on the first declaration's line so line numbers don't move; `warnings` says so. ([#105](https://github.com/gke-demos/kode-gopher/pull/105))
 
+### Changed
+
+- **The `execute_go_code` tool description and the system prompt say when to use `sdk/gkeutil`.** Models rarely found the prewarmed helpers, because the description named them only as a way to keep results small. It now lists them by task, right after the package list, with call shapes that compile: `ScrubPodList` to summarize pods, `ScrubObject` to return an object, `ClusterLogs` for many log lines (with the `GetLogs`/`PodLogOptions` call that feeds it), and `DialClientset` to reach a GKE cluster through Google's API. It also says what they don't do: `ScrubPodList` leaves out a waiting container's previous exit, and `DialClientset` uses only Google credentials, never an in-cluster service-account token. See [MCP tools](https://gke-demos.github.io/kode-gopher/reference/tools/). ([#106](https://github.com/gke-demos/kode-gopher/pull/106))
+
 ### Fixed
 
 - **Compiler errors in snippets report the line numbers of the submitted source.** Snippets in a package other than `main` were renamed by reprinting the file, which collapsed blank lines and shifted the line numbers in compiler errors; now only the package name changes. ([#105](https://github.com/gke-demos/kode-gopher/pull/105))
