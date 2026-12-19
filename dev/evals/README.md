@@ -47,7 +47,7 @@ Use `bin/kode-eval run -h` to see all flags. The most-used ones:
 
 | Flag | Default | |
 |---|---|---|
-| `--set` | `k8s` | `k8s` (the kind cluster) or `gcp` (a live project, opt-in) |
+| `--set` | `k8s` | `k8s` or `hard` (the kind cluster; `hard` needs `--judge-model`), or `gcp` (a live project, opt-in) |
 | `--only` | whole set | comma-separated scenario ids |
 | `--driver` | `claude` | comma-separated harnesses: `claude` (Claude Code), `core-agent` |
 | `--models` | `claude-sonnet-5-5` | comma-separated model ids, each run on every driver; `driver:model` runs on one driver only, e.g. `core-agent:gemini-4-hydrogen` |
@@ -130,8 +130,10 @@ the GCE metadata server: on a GCE host (a Cloud Workstation) kind pods
 could otherwise fetch the host's service-account token through NAT, and
 Google client libraries use it unasked. The template's egress policy
 blocks it, which needs kind v0.24 or newer (kindnet NetworkPolicy);
-`up.sh` checks the version. The system prompt tells the model this, since
-kode-gopher's tool description says sandboxes have no in-cluster access.
+`up.sh` checks the version. The system prompt tells the model this:
+kode-gopher's tool description doesn't say how a sandbox reaches its
+cluster, and the one route it names, `gkeutil.DialClientset` with Google
+credentials, doesn't apply to kind.
 The host-side `kode-gopher serve` runs with the kind kubeconfig, which the
 model never sees. For the k8s set it also runs with an empty `HOME` and
 blank `GOOGLE_*` variables, so no local ADC is forwarded
@@ -142,6 +144,10 @@ harness merges an MCP server's `env` block.
 **Image.** When the current sources' sandbox tag is published, `up.sh` has
 the sandbox node pull it straight from GHCR rather than copying 2.6 GB
 through the local docker daemon. `BUILD=1` builds and loads it instead.
+
+**metrics-server.** `up.sh` also installs metrics-server (`MS_VERSION`,
+with `--kubelet-insecure-tls` for kind's kubelets): the hard set's
+`replica-fight` needs a working HPA.
 
 ## Output
 
@@ -229,7 +235,7 @@ so they have the same shape for every driver.
 
 ```yaml
 id: crashloop                 # lowercase, unique
-set: k8s                      # k8s | gcp
+set: k8s                      # k8s | hard | gcp
 title: one line
 tags: [pods, events, logs]    # the code shapes it exercises
 namespace: kev-crashloop      # k8s: created before setup, deleted on revert
@@ -271,6 +277,35 @@ scenario, so a malformed one fails presubmit.
 | `config-override` | ConfigMaps, `env` vs `envFrom` |
 | `rollout-stuck` | Deployment → ReplicaSets, revisions, image pull |
 | `oom` | container status, last termination, resources |
+
+**hard set** (kind, `--set hard --judge-model ...`). The k8s set's
+scenarios are solved by every driver and model, so they can't rank them.
+These are incidents whose cause a careful read of the symptom's own spec
+and status doesn't show: the answer needs timing (which of several
+changes lines up with the onset), logs in another pod, intermittent
+traces, or how several reasonable objects interact. Each spans several
+namespaces, with unrelated noise (a CrashLoop, a failed Job) in one of
+them, and the prompts name no namespace. All seven are ported from
+k8s-lookout's triage eval, held-out set 5
+(`github.com/go-steer/k8s-lookout`, `dev/evals/triage/heldout/`,
+Apache-2.0); each `scenario.yaml` names its source case. The facts carry
+no match patterns, since a pattern can't tell a near miss from the
+answer, so the set is judge-graded and `run --set hard` requires
+`--judge-model`. Setup takes 3 to 8 minutes per scenario, because the
+fixtures space their changes out in time. Each setup labels the namespaces
+it creates `kode-eval/fixture=hard` and starts by deleting any namespace
+so labeled, so an interrupted run's leftovers don't become noise in the
+next scenario.
+
+| id | what makes it hard |
+|---|---|
+| `conn-ceiling` | a scale-up pushes connection pools past a shared server's maxclients; only the new pods fail (time, logs, interaction) |
+| `cpu-default` | timeouts blamed on the database; a LimitRange default CPU limit reached the pods with an unrelated rollout (misleading, time, interaction) |
+| `export-two` | two independent changes: an object-size cap and a worker scale-down (two causes, time, logs) |
+| `fx-quota` | 429s blamed on the dependency; the caller's own release multiplied its call rate (misleading, time, logs) |
+| `lock-bursts` | one-minute failure waves from a CronJob re-scheduled from nightly to every 3 minutes (intermittent, time, logs) |
+| `replica-fight` | periodic disconnects from a gitops CronJob forcing `replicas: 2` against the HPA (interaction, intermittent, time) |
+| `stuck-fallback` | one replica in five stuck in fallback since it started during a dependency's restart (intermittent, time, logs) |
 
 **gcp set** (opt-in, never in CI): `gke-inventory` (Container API),
 `quota-headroom` (Compute regional quotas), `error-logs` (Cloud Logging).
@@ -335,12 +370,15 @@ transcript parser test.
 
 ## Analyzer
 
-`kode-eval analyze [--format md|json] [--top N] [--min-runs N] <dir>...`
+`kode-eval analyze [--format md|json] [--top N] [--min-runs N] [--by-corpus] <dir>...`
 reads `runs.jsonl` and `calls.jsonl` from each directory and computes code
 features from the stored source, so the analysis can change without new
 runs. Build-failure categories are recomputed from the stored excerpts
 too. Run ids repeat across evals, so with several directories each run id
-is prefixed with `<n>-<dir name>/`. It reports:
+is prefixed with `<n>-<dir name>/`; `--by-corpus` splits the driver and
+model table by that prefix, to compare evals side by side. A build that
+failed with an unused import among other errors is counted under the
+other error, since kode-gopher repairs import-only failures. It reports:
 
 - an overview, per-scenario pass rates, and a table per driver and model
   (pass rate, agent cost, turns, exec calls, build errors, output tokens,

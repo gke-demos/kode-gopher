@@ -20,7 +20,9 @@
 #      which sandboxes are pinned to) with its own kubeconfig,
 #      $KODE_EVAL_STATE/kubeconfig; your current context is never
 #      touched, and no other kind cluster is;
-#   2. the agent-sandbox controller and extensions;
+#   2. the agent-sandbox controller and extensions, and metrics-server
+#      (the hard set's HPA scenario needs metrics.k8s.io; kind kubelets
+#      need --kubelet-insecure-tls);
 #   3. the sandbox image: when the current sources' tag is published
 #      (scripts/sandbox-image-tag.sh), the worker pulls it straight from
 #      GHCR, so the 2.6 GB image is never copied through the local
@@ -41,6 +43,7 @@
 #   KODE_EVAL_CLUSTER  cluster name                 (kode-evals)
 #   KODE_EVAL_STATE    kubeconfig and scratch dir   (.evals)
 #   AS_VERSION         agent-sandbox release        (v1.0.4)
+#   MS_VERSION         metrics-server release       (v0.9.2)
 #   WARM               warm sandboxes; one per parallel run (3)
 #   BUILD=1            build the sandbox image even if the tag is published
 
@@ -50,6 +53,7 @@ cd "$(dirname "$0")/../../.."
 CLUSTER="${KODE_EVAL_CLUSTER:-kode-evals}"
 STATE="${KODE_EVAL_STATE:-$PWD/.evals}"
 AS_VERSION="${AS_VERSION:-v1.0.4}"
+MS_VERSION="${MS_VERSION:-v0.9.2}"
 WARM="${WARM:-3}"
 NS=kode-eval
 IMG=kode-gopher-sandbox:latest
@@ -94,6 +98,23 @@ step "agent-sandbox ${AS_VERSION}"
 kubectl apply --server-side -f "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/${AS_VERSION}/sandbox-with-extensions.yaml"
 kubectl -n agent-sandbox-system get deployments -o name \
   | xargs -r -I{} kubectl -n agent-sandbox-system rollout status {} --timeout=180s
+
+step "metrics-server ${MS_VERSION}"
+# Apply the manifest with the flag already in it, so a re-run applies the
+# same spec and does not roll the Deployment twice.
+ms_manifest="$(curl -fsSL "https://github.com/kubernetes-sigs/metrics-server/releases/download/${MS_VERSION}/components.yaml" \
+  | sed -E 's/^([[:space:]]*)- --metric-resolution=(.*)$/&\n\1- --kubelet-insecure-tls/')"
+if ! grep -q -- '- --kubelet-insecure-tls$' <<<"$ms_manifest"; then
+  echo "metrics-server ${MS_VERSION}: no --metric-resolution arg to put --kubelet-insecure-tls after" >&2
+  exit 1
+fi
+kubectl apply --server-side --force-conflicts -f - <<<"$ms_manifest"
+kubectl -n kube-system rollout status deploy/metrics-server --timeout=180s
+waited=0
+until kubectl top nodes >/dev/null 2>&1; do
+  if ((waited >= 180)); then echo "metrics.k8s.io still unavailable after ${waited}s" >&2; exit 1; fi
+  sleep 5; waited=$((waited + 5))
+done
 
 step "sandbox image"
 published="ghcr.io/gke-demos/kode-gopher/sandbox:$(scripts/sandbox-image-tag.sh)"

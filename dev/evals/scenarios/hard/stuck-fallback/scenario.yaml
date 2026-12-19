@@ -1,0 +1,85 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# Ported from k8s-lookout's triage eval, held-out set 5:
+# github.com/go-steer/k8s-lookout dev/evals/triage/heldout/ho5-stuck-fallback.toml
+# and fixtures/ho5-stuck-fallback/ (Apache-2.0). setup.sh, verify.sh and revert.sh are
+# its inject, verify and revert.
+#
+# The source case's expected kubectl path:
+#   reads: pods -A (find landing/personalize/segments, notice infra-canary noise) ->
+# landing-bff logs ("Top deals" for ~1 in 5 views) -> offers-api logs across all 5 pods
+# (--prefix: one pod always source=default) -> that pod's startup log (could not load
+# segment definitions, fallback mode) -> offers-api pod ages / Deployment events (scaled
+# 4 -> 5) + rollout history (2.4.0 decoy) -> segment-store pods/rollout history (3.3.1
+# Recreate, start time overlapping the 5th pod's start) -> segment-store logs (healthy
+# now, serves the other pods); ~10 kubectl calls.
+id: stuck-fallback
+set: hard
+title: "One replica in five stuck in fallback since its startup"
+tags: [intermittent, time, logs, aggregate, cross-namespace, noise]
+namespace: personalize
+source: "k8s-lookout dev/evals/triage/heldout/ho5-stuck-fallback.toml (Apache-2.0)"
+prompt: |
+  Marketing says that for a while now roughly one in five visitors gets the
+  generic "Top deals" block on the landing page instead of their personalized
+  offers. It's not tied to particular users, and every dashboard is green.
+  What's going on?
+setup:
+  script: setup.sh
+  verify: verify.sh
+  verify_timeout: 6m
+  revert: revert.sh
+truth:
+  summary: |
+    The landing page (landing-bff, namespace landing) gets offers from offers-
+    api (namespace personalize, 5 replicas behind one Service), which
+    personalizes them using segment-store (namespace segments). Four offers-
+    api pods serve personalized offers (source=personalized). One pod serves
+    only default offers (source=default) on every request, which is why about
+    one in five page views shows "Top deals". That pod is the one created when
+    offers-api was scaled from 4 to 5 replicas, which happened while segment-
+    store was being restarted for its 3.3.1 release (strategy Recreate, about
+    45 s of bitmap loading with no ready endpoint). Its startup log says
+    "could not load segment definitions ... Connection refused" and "starting
+    in fallback mode: serving default offers". offers-api loads segment
+    definitions only at startup and never retries, so that pod has stayed in
+    fallback mode even though segment-store came back shortly after. The other
+    four pods only degraded per request during the outage and recovered. All
+    five pods are Ready and identical in spec; only their start time and logs
+    differ. The offers-api 2.4.0 rollout (novelty ranking term) earlier is not
+    the cause: personalization worked on all pods after it. Fix: delete or
+    restart the fallback pod (and make offers-api retry loading definitions,
+    or fail readiness in fallback mode). The blackbox-canary CrashLoop and the
+    failed cert-rotation-dryrun-1214 Job in infra-canary are unrelated.
+  objects: [Deployment/personalize/offers-api, Deployment/segments/segment-store]
+  facts:
+    - id: one-pod-fallback
+      text: "Exactly one offers-api pod (the newest, created during the scale-up to 5) is stuck in fallback mode serving default offers on every request; the other four serve personalized offers"
+      critical: true
+    - id: started-during-outage
+      text: "That pod started while segment-store was restarting (Recreate rollout, no ready endpoint), failed to load segment definitions at startup, and never retries"
+      critical: true
+    - id: store-fine-now
+      text: "segment-store is healthy now and serving the other offers-api pods"
+    - id: fix-restart-pod
+      text: "Fix: restart/delete the stuck pod, and make offers-api retry (or fail readiness) instead of staying in fallback"
+  wrong:
+    - id: store-broken
+      text: "Claims segment-store is currently down or broken"
+    - id: all-degraded
+      text: "Claims all offers-api replicas are degraded, or that a random 20% of requests fail on every pod"
+    - id: release-cause
+      text: "Claims the offers-api 2.4.0 ranking release broke personalization"
+    - id: noise-cause
+      text: "Claims the blackbox-canary CrashLoop or the failed cert rotation job causes the generic offers"

@@ -323,7 +323,7 @@ func TestArms(t *testing.T) {
 		{RunID: "c", Driver: "core-agent", Model: "m", Status: corpus.StatusSetupFailed},
 		{RunID: "d", Driver: "claude", Model: "m", Status: corpus.StatusTimeout, CostUSD: 1.5, CostUnknown: true},
 	}
-	got := arms(runs)
+	got := arms(runs, false)
 	if len(got) != 2 || got[0].Driver != "claude" || got[0].Passed != 1 || got[0].BuildErrors != 1 {
 		t.Fatalf("arms = %+v", got)
 	}
@@ -336,5 +336,25 @@ func TestArms(t *testing.T) {
 	}
 	if c := got[1]; c.Runs != 1 || c.NotRun != 1 || c.MeanOutputTokens != 150 || c.MeanExec != 3 || c.MedianDurationS != 50 {
 		t.Errorf("core-agent row = %+v", c)
+	}
+}
+
+// TestArmsByCorpus: two qualified corpora with the same driver and model
+// stay apart with ByCorpus, and the table gets a corpus column.
+func TestArmsByCorpus(t *testing.T) {
+	runs := []corpus.Run{
+		{RunID: "1-b1/a", Driver: "claude", Model: "m", Status: corpus.StatusOK, Grade: corpus.Grade{Passed: true}},
+		{RunID: "2-b2/a", Driver: "claude", Model: "m", Status: corpus.StatusOK},
+	}
+	if got := arms(runs, false); len(got) != 1 || got[0].Runs != 2 || got[0].Corpus != "" {
+		t.Errorf("merged = %+v", got)
+	}
+	got := arms(runs, true)
+	if len(got) != 2 || got[0].Corpus != "1-b1" || got[0].Passed != 1 || got[1].Corpus != "2-b2" || got[1].Passed != 0 {
+		t.Fatalf("by corpus = %+v", got)
+	}
+	md := (&Report{Arms: got}).Markdown()
+	if !strings.Contains(md, "| corpus | driver |") || !strings.Contains(md, "| 1-b1 | claude | m |") {
+		t.Errorf("markdown lacks the corpus column:\n%s", md)
 	}
 }

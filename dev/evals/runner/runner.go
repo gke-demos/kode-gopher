@@ -50,9 +50,10 @@ var tapWait = 30 * time.Second
 const ServerName = "kodegopher"
 
 // System prompts per set. They say how the sandbox reaches its target,
-// which the model can't discover: kode-gopher's own tool description
-// says sandboxes have no in-cluster access, true of its shipped
-// template but not of the eval's (dev/evals/kind).
+// which the model can't discover: kode-gopher's tool description doesn't
+// say how a sandbox reaches its cluster, and the one route it names
+// (gkeutil.DialClientset, Google credentials) doesn't apply to the eval's
+// kind cluster (dev/evals/kind).
 const (
 	SystemK8s = "You are an SRE investigating a Kubernetes cluster. Your only tools are kode-gopher's MCP tools: " +
 		"they build and run Go programs you write, in a sandbox pod inside the cluster in question. In a program " +
@@ -277,10 +278,25 @@ type job struct {
 	id     string
 }
 
+// jobs lists a scenario's runs in start order: rep by rep, and within a
+// rep every arm once, starting at an arm that rotates with the scenario
+// and the rep. A scenario's incident ages while its runs wait for a slot
+// (events expire, Job history rolls over, "since a little while ago"
+// stops being true), so no arm may always go last.
 func (e *eval) jobs(s *scenario.Scenario) []job {
 	var out []job
-	for _, a := range e.cfg.Arms {
-		for r := 1; r <= e.cfg.Reps; r++ {
+	n := len(e.cfg.Arms)
+	if n == 0 {
+		return nil
+	}
+	seed := 0 // a string hash of the scenario ID, mod n
+	for _, c := range []byte(s.ID) {
+		seed = (seed*31 + int(c)) % n
+	}
+	for r := 1; r <= e.cfg.Reps; r++ {
+		start := (seed + r - 1) % n
+		for i := range n {
+			a := e.cfg.Arms[(start+i)%n]
 			out = append(out, job{s: s, driver: a.Driver, model: a.Model, rep: r, id: RunID(s.ID, a.Driver.Name(), a.Model, r)})
 		}
 	}

@@ -41,6 +41,35 @@ func TestShippedScenarios(t *testing.T) {
 		if _, err := s.Render(vars); err != nil {
 			t.Errorf("%s: %v", s.ID, err)
 		}
+		if s.Set == SetHard {
+			// Every hard scenario spans namespaces kode-eval doesn't
+			// create, so it needs all three scripts, and is graded by the
+			// judge alone (its facts are too subtle for a pattern).
+			if s.Setup.Script == "" || s.Setup.Verify == "" || s.Setup.Revert == "" || s.Namespace == "" || s.Source == "" {
+				t.Errorf("%s: a hard scenario needs a namespace, a source and setup, verify and revert scripts", s.ID)
+			}
+			for _, f := range s.Truth.Facts {
+				if len(f.Match) > 0 {
+					t.Errorf("%s: fact %s has match patterns; hard facts are judge-graded", s.ID, f.ID)
+				}
+			}
+			if len(s.Truth.Wrong) == 0 {
+				t.Errorf("%s: a hard scenario needs wrong conclusions", s.ID)
+			}
+			// An interrupted run leaves its namespaces behind, and their
+			// failing pods would be noise in the next scenario. Each setup
+			// labels what it creates and first deletes anything labeled.
+			if script, err := os.ReadFile(s.Path(s.Setup.Script)); err == nil {
+				for _, want := range []string{
+					"kubectl delete namespace -l " + hardFixtureLabel,
+					`kubectl label namespace "$ns" ` + hardFixtureLabel,
+				} {
+					if !strings.Contains(string(script), want) {
+						t.Errorf("%s: %s lacks %q", s.ID, s.Setup.Script, want)
+					}
+				}
+			}
+		}
 		for _, p := range []string{s.Setup.Script, s.Setup.Verify, s.Setup.Revert} {
 			if p == "" {
 				continue
@@ -51,7 +80,7 @@ func TestShippedScenarios(t *testing.T) {
 			}
 		}
 	}
-	if sets[SetK8s] < 5 || sets[SetGCP] < 1 {
+	if sets[SetK8s] < 5 || sets[SetHard] < 6 || sets[SetGCP] < 1 {
 		t.Errorf("sets = %v", sets)
 	}
 }
@@ -164,3 +193,6 @@ func TestParseVars(t *testing.T) {
 		t.Error("want an error")
 	}
 }
+
+// hardFixtureLabel marks every namespace a hard scenario's setup creates.
+const hardFixtureLabel = "kode-eval/fixture=hard"

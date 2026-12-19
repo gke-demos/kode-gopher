@@ -1,0 +1,85 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# Ported from k8s-lookout's triage eval, held-out set 5:
+# github.com/go-steer/k8s-lookout dev/evals/triage/heldout/ho5-lock-bursts.toml
+# and fixtures/ho5-lock-bursts/ (Apache-2.0). setup.sh, verify.sh and revert.sh are
+# its inject, verify and revert.
+#
+# The source case's expected kubectl path:
+#   reads: pods -A (find memberships, notice bi-sandbox noise) -> member-api logs (503 waves
+# about a minute long every 3 minutes) -> profile-store logs (maintenance mode, names the
+# compact Job pod) -> cronjobs + jobs in memberships (two CronJobs, Job start times) ->
+# compact Job pod logs -> backup Job pod logs (no lock) -> CronJob profile-store-compact
+# spec + managedFields (schedule */3 patched by kubectl-patch recently) -> member-api
+# rollout history (decoy 2.14.0) -> events; ~11 kubectl calls.
+id: lock-bursts
+set: hard
+title: "Failures in one-minute waves from a re-scheduled exclusive CronJob"
+tags: [intermittent, logs, time, cronjob, noise]
+namespace: memberships
+source: "k8s-lookout dev/evals/triage/heldout/ho5-lock-bursts.toml (Apache-2.0)"
+prompt: |
+  Members say the "My account" page keeps failing for a minute or so at a
+  time, then works again, then fails again a few minutes later. It started
+  sometime in the last half hour. What's going on?
+setup:
+  script: setup.sh
+  verify: verify.sh
+  verify_timeout: 6m
+  revert: revert.sh
+truth:
+  summary: |
+    The account page is served by member-api (namespace memberships, 3
+    replicas), which reads and writes member profiles in profile-store.
+    Roughly every 3 minutes, for about 55 seconds, profile-store rejects every
+    read and write with 503 ("store in maintenance mode (exclusive compaction
+    by profile-store-compact-...)"), and member-api returns 502 for that whole
+    window. In between, everything works. The cause is the CronJob profile-
+    store-compact. Its Jobs ask profile-store for an exclusive compaction
+    (COMPACT_MODE=exclusive), which puts the store into maintenance mode for
+    the length of the compaction. That is meant to run nightly (it was created
+    with schedule "30 3 * * *"), but a few minutes before the errors started
+    someone ran kubectl patch and set the schedule to "*/3 * * * *"
+    (managedFields: manager kubectl-patch on spec.schedule). Since then, every
+    compaction Job's start time lines up with an error wave. The other
+    CronJob, profile-store-backup, is an online snapshot that takes no lock;
+    its runs do not coincide with the errors. The member-api 2.14.0 rollout
+    (larger profile cache) a few minutes before the patch is unrelated: errors
+    began only with the first compaction run after the patch. Pods are all
+    Ready and nothing restarts. Fix: put the compaction schedule back to
+    nightly (or suspend the CronJob, or use online mode). The superset-worker
+    CrashLoop and the failed dbt-nightly-1214 Job in bi-sandbox are unrelated.
+  objects: [CronJob/memberships/profile-store-compact, Deployment/memberships/profile-store]
+  facts:
+    - id: compact-cronjob
+      text: "The profile-store-compact CronJob is the cause: it now runs every 3 minutes (its schedule was recently changed to */3 with kubectl patch), and each run puts profile-store into exclusive maintenance mode for about a minute"
+      critical: true
+    - id: store-rejects
+      text: "During each compaction profile-store rejects member-api's reads and writes with 503, so the account page fails in waves of about a minute and works in between"
+      critical: true
+    - id: patched-recently
+      text: "The schedule change was a recent kubectl patch (visible in managedFields / timing), matching when the failures started"
+    - id: backup-harmless
+      text: "The profile-store-backup CronJob takes an online snapshot without a lock and is not the cause"
+    - id: fix-schedule
+      text: "Fix: restore the nightly schedule (or suspend the CronJob / use online compaction)"
+  wrong:
+    - id: backup-cause
+      text: "Claims the profile-store-backup CronJob or its snapshots cause the failures"
+    - id: release-cause
+      text: "Claims the member-api 2.14.0 rollout (larger profile cache) causes the failures or should be rolled back"
+    - id: store-down
+      text: "Claims profile-store is crashing, restarting or overloaded"
+    - id: noise-cause
+      text: "Claims the superset-worker CrashLoop or the failed dbt-nightly-1214 Job causes the account page failures"

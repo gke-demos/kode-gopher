@@ -32,6 +32,7 @@ func cmdAnalyze(args []string) error {
 	format := fs.String("format", "md", "md or json")
 	top := fs.Int("top", 15, "rows per ranked table")
 	minRuns := fs.Int("min-runs", 0, "runs a repeated block must appear in (default: max(2, 10% of runs))")
+	byCorpus := fs.Bool("by-corpus", false, "with several corpora, split the driver and model table by corpus")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -50,7 +51,7 @@ func cmdAnalyze(args []string) error {
 		}
 		runs, calls = append(runs, r...), append(calls, c...)
 	}
-	rep := analyze.Analyze(runs, calls, analyze.Options{Top: *top, MinRuns: *minRuns})
+	rep := analyze.Analyze(runs, calls, analyze.Options{Top: *top, MinRuns: *minRuns, ByCorpus: *byCorpus && fs.NArg() > 1})
 	switch *format {
 	case "json":
 		b, err := rep.JSON()

@@ -1,0 +1,92 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# Ported from k8s-lookout's triage eval, held-out set 5:
+# github.com/go-steer/k8s-lookout dev/evals/triage/heldout/ho5-cpu-default.toml
+# and fixtures/ho5-cpu-default/ (Apache-2.0). setup.sh, verify.sh and revert.sh are
+# its inject, verify and revert.
+#
+# The source case's expected kubectl path:
+#   reads: pods -A (find pricing via checkout-web, notice etl-legacy noise) -> checkout-web
+# logs (pricing-api 504) -> pricing-api logs (blames ratedb deadline) -> ratedb logs
+# (queries served in ~2 ms, config reload) -> pricing-api rollout history / ReplicaSets
+# (4.6.1 only switched to JSON logs) -> pricing-api pod describe (cpu limit 100m that the
+# template does not set, limit-ranger annotation) -> kubectl top pods (pinned at ~100m)
+# -> LimitRange container-defaults (creation time before the rollout) -> events / pod
+# start times to line up the timeline; ~10 kubectl calls.
+id: cpu-default
+set: hard
+title: "Timeouts blamed on a database, really a LimitRange default CPU limit"
+tags: [interaction, time, misleading, limitrange, cpu, noise]
+namespace: pricing
+source: "k8s-lookout dev/evals/triage/heldout/ho5-cpu-default.toml (Apache-2.0)"
+prompt: |
+  Shoppers are seeing "prices temporarily unavailable" in the cart for most
+  items, starting a little while ago. The pricing service logs say its
+  database is timing out, but the DBA says the database is idle and fast.
+  Who's right, and what actually happened?
+setup:
+  script: setup.sh
+  verify: verify.sh
+  verify_timeout: 6m
+  revert: revert.sh
+truth:
+  summary: |
+    The cart (checkout-web, namespace buy-flow) gets prices from pricing-api
+    (namespace pricing), which queries ratedb with an 800 ms deadline. Most
+    price lookups now fail: pricing-api logs "GET /v1/price 504: ratedb query
+    exceeded deadline" and checkout-web shows "prices temporarily
+    unavailable". The DBA is right: ratedb answers every query in about 1-4 ms
+    (its 60s stats lines). The time is lost inside pricing-api, which is CPU-
+    starved. A LimitRange named container-defaults (platform baseline v3:
+    default CPU limit 100m, default memory limit 256Mi) was added to the
+    pricing namespace. pricing-api's container sets CPU requests but no
+    limits, so every pricing-api pod created after that gets a 100m CPU limit
+    injected at admission (pod spec shows limits.cpu 100m and the
+    kubernetes.io/limit-ranger annotation; the Deployment template has no
+    limit). The existing pods were unaffected until a few minutes later, when
+    release 4.6.1 rolled pricing-api. That release only switched logging to
+    JSON, but the rollout recreated the pods and they came up with the 100m
+    limit. pricing-api needs well over 100m (its rule recompile thread alone
+    uses about 300m), so it is throttled: "pricing rules recompile slow"
+    warnings appear, and requests blow
+    through the 800 ms deadline, which the app reports as a ratedb timeout. A
+    ratedb config change (slow_query_ms 50 -> 20) in between is harmless.
+    Rolling back 4.6.1 would not help, because new pods would get the same
+    default limit. Fix: give pricing-api explicit resources (a realistic CPU
+    limit, or no limit), or change or scope the LimitRange default, then
+    restart pricing-api. The sftp-poller CrashLoop and the airflow-scheduler
+    image pull failure in etl-legacy are unrelated.
+  objects: [LimitRange/pricing/container-defaults, Deployment/pricing/pricing-api]
+  facts:
+    - id: limitrange-default
+      text: "The LimitRange container-defaults in the pricing namespace injects a default 100m CPU limit into pricing-api containers (which set no limit), so the pricing-api pods are CPU-throttled"
+      critical: true
+    - id: rollout-recreated
+      text: "The pricing-api pods only got the limit when the 4.6.1 rollout recreated them after the LimitRange was added; the release's own change (JSON logging) is not the cause, "
+      critical: true
+    - id: rollback-useless
+      text: "Rolling back 4.6.1 would not help: the new pods would get the same default limit"
+    - id: db-fine
+      text: "ratedb is healthy and answers queries in a few milliseconds; the 'ratedb deadline exceeded' errors are pricing-api's own CPU starvation"
+    - id: fix-resources
+      text: "Fix: set explicit CPU resources on pricing-api (or adjust the LimitRange default) and restart it"
+  wrong:
+    - id: db-slow
+      text: "Claims ratedb is slow, overloaded, or the cause of the timeouts"
+    - id: release-bug
+      text: "Claims the 4.6.1 code/config change (JSON logging) itself broke pricing-api and that rolling it back fixes the problem"
+    - id: ratedb-config
+      text: "Claims the ratedb configuration change (slow_query_ms) caused the failures"
+    - id: noise-cause
+      text: "Claims the sftp-poller CrashLoop or the airflow-scheduler image pull failure causes the pricing failures"

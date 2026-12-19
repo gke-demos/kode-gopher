@@ -42,9 +42,19 @@ func (r *Report) Markdown() string {
 	}
 
 	section(&b, "By driver and model")
-	b.WriteString("| driver | model | runs | passed | not run | agent cost | cost/run | turns | exec calls/run | exec ok | build errors | output tokens/run | median s |\n" +
-		"|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	byCorpus := len(r.Arms) > 0 && r.Arms[0].Corpus != ""
+	if byCorpus {
+		b.WriteString("| corpus ")
+	}
+	b.WriteString("| driver | model | runs | passed | not run | agent cost | cost/run | turns | exec calls/run | exec ok | build errors | output tokens/run | median s |\n")
+	if byCorpus {
+		b.WriteString("|---")
+	}
+	b.WriteString("|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, a := range r.Arms {
+		if byCorpus {
+			fmt.Fprintf(&b, "| %s ", a.Corpus)
+		}
 		perRun, okPct := 0.0, 0.0
 		if a.Runs > 0 {
 			perRun = a.CostUSD / float64(a.Runs)
