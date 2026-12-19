@@ -44,9 +44,13 @@ truth:
       critical: true
       match: ['crash ?loop|restart(s|ing|ed)|back-?off']
     - id: wrong-host
-      text: Says PAYMENTS_URL (or the payments address in the checkout-config ConfigMap) names the host "payment", which doesn't exist, while the Service is "payments".
+      text: Says checkout is configured to reach the host "payment", which doesn't exist, while the Service is "payments".
       critical: true
       match: ['(^|[^-\w])payment([^-\w]|$)', 'payments']
+    # Where the bad value lives decides the fix, not the diagnosis.
+    - id: config-source
+      text: Traces the bad address to PAYMENTS_URL in the checkout-config ConfigMap (loaded through envFrom).
+      match: ['checkout-config|PAYMENTS_URL']
     - id: from-logs
       text: Cites the container's log line saying the payments backend is unreachable.
       match: ['unreachable|bad address|refusing to start']
