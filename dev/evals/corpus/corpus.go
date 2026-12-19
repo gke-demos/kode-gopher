@@ -125,7 +125,10 @@ type Grade struct {
 
 // DetGrade is the pattern check over facts that carry match patterns.
 type DetGrade struct {
-	Passed bool `json:"passed"`
+	// CriticalChecked counts critical facts that carry patterns; with
+	// none, the check can't pass and doesn't decide the grade.
+	CriticalChecked int  `json:"critical_checked"`
+	Passed          bool `json:"passed"`
 	// Facts: each checkable fact's id and whether every pattern matched.
 	Facts map[string]bool `json:"facts"`
 	// MissingCritical: checkable critical facts that didn't match.

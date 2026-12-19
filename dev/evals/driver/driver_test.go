@@ -74,13 +74,17 @@ func TestParseClaudeStreamNoResult(t *testing.T) {
 }
 
 func TestParseClaudeStreamBudget(t *testing.T) {
-	in := `{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":1.6}` + "\n"
+	in := `{"type":"assistant","message":{"content":[{"type":"text","text":"The api pod lacks DATABASE_URL"}]}}` + "\n" +
+		`{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":1.6}` + "\n"
 	res, err := ParseClaudeStream(strings.NewReader(in))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Status != corpus.StatusBudget || res.CostUSD != 1.6 {
 		t.Errorf("got %q $%v, want budget $1.6", res.Status, res.CostUSD)
+	}
+	if res.Answer != "The api pod lacks DATABASE_URL" {
+		t.Errorf("answer = %q, want the partial text kept", res.Answer)
 	}
 }
 
@@ -125,7 +129,10 @@ func TestClaudeRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CLAUDE_CODE_SESSION_ID", "parent")
-	tmp := t.TempDir()
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("TMPDIR", tmp)
 	work := filepath.Join(dir, "run")
 	t.Setenv("work", work)
@@ -203,6 +210,15 @@ func TestScratchRefusesProject(t *testing.T) {
 	t.Setenv("TMPDIR", tmp)
 	if d, err := Scratch("x-"); err == nil {
 		t.Errorf("Scratch = %s, want an error inside a project", d)
+	}
+	// The same, through a symlink from outside the project.
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(tmp, alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", alias)
+	if d, err := Scratch("x-"); err == nil {
+		t.Errorf("Scratch via symlink = %s, want an error inside a project", d)
 	}
 	entries, _ := os.ReadDir(tmp)
 	if len(entries) != 0 {

@@ -126,7 +126,7 @@ func classifyRun(out *mcp.ExecuteGoCodeOutput) (kind, msg string) {
 }
 
 var toolRules = rules(
-	"invalid_input", `(?i)exactly one|mutually exclusive|invalid|reserved|must `,
+	"invalid_input", `(?i)exactly one|mutually exclusive|not both|is required|invalid|reserved|must `,
 	"credentials", `(?i)credential|token|oauth`,
 	"sandbox", `(?i)sandbox|claim|pod|router|port-forward|session`,
 	"timeout", `(?i)deadline exceeded|timed out|timeout`,

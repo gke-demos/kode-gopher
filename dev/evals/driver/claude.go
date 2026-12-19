@@ -257,6 +257,9 @@ func (p *streamParser) finish() Result {
 		return res
 	}
 	res.Answer = final.Result
+	if res.Answer == "" && (final.IsError || final.Subtype != "success") {
+		res.Answer = p.lastText
+	}
 	res.CostKnown = true
 	res.Turns = final.NumTurns
 	res.CostUSD = final.TotalCostUSD

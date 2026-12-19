@@ -91,10 +91,16 @@ func fillExecInput(c *Call, raw json.RawMessage) {
 	var a mcp.ExecuteGoCodeArgs
 	_ = json.Unmarshal(raw, &a)
 	c.ExtraImports, c.ReadOnly = a.ExtraImports, a.ReadOnly
+	// As kode-gopher's prepareInputFiles: whitespace-only code is no code,
+	// and code plus files is rejected before anything is captured.
+	hasCode, hasFiles := strings.TrimSpace(a.Code) != "", len(a.Files) > 0
 	switch {
-	case a.Code != "":
+	case hasCode && hasFiles:
+		c.Input, c.Arguments = "both", raw
+		return
+	case hasCode:
 		c.Input, c.Files = "code", map[string]string{"main.go": a.Code}
-	case len(a.Files) > 0:
+	case hasFiles:
 		c.Input, c.Files = "files", a.Files
 	default:
 		c.Arguments = raw // neither: keep what was sent

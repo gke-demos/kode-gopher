@@ -52,19 +52,22 @@ func Deterministic(s *scenario.Scenario, answer string) *corpus.DetGrade {
 			}
 		}
 		g.Facts[f.ID] = ok
-		if f.Critical && !ok {
-			g.MissingCritical = append(g.MissingCritical, f.ID)
+		if f.Critical {
+			g.CriticalChecked++
+			if !ok {
+				g.MissingCritical = append(g.MissingCritical, f.ID)
+			}
 		}
 	}
-	g.Passed = len(g.MissingCritical) == 0
+	g.Passed = g.CriticalChecked > 0 && len(g.MissingCritical) == 0
 	return g
 }
 
 // Combine builds a run's Grade. The judge decides when it ran without
 // error, and also when its verdict omitted ids but what it did mark
 // fails the run (a wrong conclusion asserted, a critical fact marked
-// absent); otherwise the deterministic check decides, and with no
-// checkable critical fact at all there is no verdict (Method "none").
+// absent); otherwise the deterministic check decides if it checked a
+// critical fact, and without one there is no verdict (Method "none").
 func Combine(det *corpus.DetGrade, judge *corpus.JudgeGrade) corpus.Grade {
 	g := corpus.Grade{Deterministic: det, Judge: judge}
 	var markedMissing []string
@@ -82,7 +85,7 @@ func Combine(det *corpus.DetGrade, judge *corpus.JudgeGrade) corpus.Grade {
 	case judge != nil && len(judge.Omitted) > 0 && (len(markedMissing) > 0 || len(judge.AssertedWrong) > 0):
 		g.Method, g.Passed = "judge", false
 		g.Reason = reason(markedMissing, judge.AssertedWrong)
-	case det != nil && len(det.Facts) > 0:
+	case det != nil && det.CriticalChecked > 0:
 		g.Method, g.Passed = "deterministic", det.Passed
 		g.Reason = reason(det.MissingCritical, nil)
 		if len(det.Unchecked) > 0 {

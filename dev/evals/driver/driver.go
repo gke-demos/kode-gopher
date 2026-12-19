@@ -169,11 +169,16 @@ func Scratch(prefix string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if m := ProjectMarker(dir); m != "" {
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
 		_ = os.RemoveAll(dir)
-		return "", fmt.Errorf("scratch dir %s is inside a project (%s); set TMPDIR outside any repo", dir, m)
+		return "", err
 	}
-	return dir, nil
+	if m := ProjectMarker(resolved); m != "" {
+		_ = os.RemoveAll(dir)
+		return "", fmt.Errorf("scratch dir %s is inside a project (%s); set TMPDIR outside any repo", resolved, m)
+	}
+	return resolved, nil
 }
 
 // ProjectMarker returns the first project marker found in dir's

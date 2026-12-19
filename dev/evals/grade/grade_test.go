@@ -117,6 +117,13 @@ func TestCombine(t *testing.T) {
 	if g := Combine(det, Score(demo(), partial, "x")); g.Method != "deterministic" || !g.Passed {
 		t.Errorf("partial verdict, nothing failing: %+v", g)
 	}
+	// Only a noncritical fact is checkable: no verdict.
+	weak := &scenario.Scenario{Truth: scenario.Truth{Facts: []scenario.Fact{
+		{ID: "root", Critical: true}, {ID: "extra", Match: []string{"nope"}},
+	}}}
+	if g := Combine(Deterministic(weak, "x"), nil); g.Method != "none" || g.Passed {
+		t.Errorf("no critical fact checked: %+v", g)
+	}
 	if g := Combine(Deterministic(&scenario.Scenario{}, "x"), nil); g.Method != "none" || g.Passed {
 		t.Errorf("nothing checkable: %+v", g)
 	}
@@ -141,7 +148,7 @@ func TestJudgeWithFakeClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 	bin := filepath.Join(dir, "claude")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat "+filepath.Join(dir, "out.json")+"\n"), 0o755); err != nil {
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\ncat '"+filepath.Join(dir, "out.json")+"'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	j := &Judge{Model: "haiku", Binary: bin, BudgetUSD: 0.2}
@@ -159,5 +166,27 @@ func TestJudgeWithFakeClaude(t *testing.T) {
 	j.Binary = broken
 	if g := j.Grade(context.Background(), demo(), "x"); g.Error == "" || g.Passed {
 		t.Errorf("broken judge = %+v", g)
+	}
+}
+
+// TestJudgeRetryCost: an attempt that reported no cost is charged its
+// cap even when the retry succeeds.
+func TestJudgeRetryCost(t *testing.T) {
+	dir := t.TempDir()
+	out := `{"structured_output":{"facts":[{"id":"names-api","present":true,"evidence":""},{"id":"env","present":true,"evidence":""},` +
+		`{"id":"exit","present":true,"evidence":""},{"id":"fix","present":true,"evidence":""}],` +
+		`"wrong":[{"id":"oom","asserted":false,"evidence":""}],"answered_question":true,"notes":""},"total_cost_usd":0.01}`
+	if err := os.WriteFile(filepath.Join(dir, "out.json"), []byte(out), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// First call: garbage (killed mid-answer). Second: a verdict.
+	script := "#!/bin/sh\nif [ -f '" + dir + "/seen' ]; then cat '" + dir + "/out.json'; else touch '" + dir + "/seen'; echo partial; fi\n"
+	bin := filepath.Join(dir, "claude")
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g := (&Judge{Model: "haiku", Binary: bin, BudgetUSD: 0.2}).Grade(context.Background(), demo(), "an answer")
+	if g.Error != "" || g.CostUSD < 0.1099 || g.CostUSD > 0.1101 {
+		t.Errorf("grade = %+v, want cost 0.11 (0.10 charged for the lost attempt)", g)
 	}
 }

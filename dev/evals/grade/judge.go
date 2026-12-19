@@ -219,6 +219,9 @@ func (j *Judge) Grade(ctx context.Context, s *scenario.Scenario, answer string) 
 		var out judgeOutput
 		if jerr := json.Unmarshal(stdout.Bytes(), &out); jerr != nil {
 			lastErr = fmt.Sprintf("%v: %s", err, tailString(stderr.String(), 300))
+			// No cost reported (killed, crashed): charge the attempt's cap,
+			// so a later attempt's success can't hide the spend.
+			cost += j.BudgetUSD / attempts
 			continue
 		}
 		cost += out.TotalCostUSD

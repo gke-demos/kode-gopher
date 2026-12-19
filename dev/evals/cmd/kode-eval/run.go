@@ -144,6 +144,11 @@ func cmdRun(ctx context.Context, args []string) error {
 	if err := absAll(&f.out, &f.kubeconfig, &f.kode, &f.driverBin); err != nil {
 		return err
 	}
+	// Before the build and manifest.json, which would overwrite a used
+	// dir's provenance; runner.Run checks again.
+	if _, err := os.Stat(filepath.Join(f.out, corpus.RunsFile)); err == nil {
+		return fmt.Errorf("%s already holds a corpus; use a new --out", f.out)
+	}
 	if err := os.MkdirAll(filepath.Join(f.out, "home"), 0o750); err != nil {
 		return err
 	}

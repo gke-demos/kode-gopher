@@ -248,7 +248,8 @@ scenario, so a malformed one fails presubmit.
 
 - **Deterministic.** Every fact with `match` patterns is checked against
   the answer. The deterministic check passes when every checkable critical
-  fact matches.
+  fact matches. It needs at least one critical fact with patterns; without
+  one it gives no verdict (`method: none`).
 - **LLM judge** (`--judge-model`). Claude Code with `--json-schema`. It
   marks every fact present or absent and every wrong conclusion asserted or
   not, quoting evidence. Code applies the pass rule: every critical fact
@@ -274,7 +275,8 @@ and what in-flight runs have reserved. Runs that don't fit are recorded as
 settles. Claude Code checks its cap between turns, so a run can overshoot
 by up to one turn. A run that never reported a cost (killed at its
 timeout, crashed) is charged its full per-run cap (`cost_unknown` in the
-corpus), and a judge call that failed is charged the full judge reserve.
+corpus), and a judge attempt that reported no cost is charged its share
+of the judge reserve, even when a retry succeeds.
 The judge's reserve is also its `--max-budget-usd`, split over its two
 attempts.
 

@@ -34,6 +34,7 @@ type Budget struct {
 	limit    float64
 	spent    float64
 	reserved float64
+	inflight int           // outstanding reservations
 	changed  chan struct{} // closed and replaced on every Settle
 }
 
@@ -50,10 +51,12 @@ func (b *Budget) Reserve(ctx context.Context, amount float64) bool {
 		b.mu.Lock()
 		if b.limit <= 0 || b.spent+b.reserved+amount <= b.limit {
 			b.reserved += amount
+			b.inflight++
 			b.mu.Unlock()
 			return true
 		}
-		if b.spent+amount > b.limit {
+		// With nothing in flight there is nothing to wait for.
+		if b.inflight == 0 || b.spent+amount > b.limit {
 			b.mu.Unlock()
 			return false
 		}
@@ -72,8 +75,14 @@ func (b *Budget) Settle(reserved, actual float64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.reserved -= reserved
-	if b.reserved < 0 {
-		b.reserved = 0
+	b.inflight--
+	// Float subtraction can leave residue (e.g. 5.6e-17) that would
+	// otherwise block a run that fits, with nothing left to settle.
+	if b.inflight <= 0 || b.reserved < 0 {
+		b.inflight, b.reserved = max(b.inflight, 0), max(b.reserved, 0)
+		if b.inflight == 0 {
+			b.reserved = 0
+		}
 	}
 	b.spent += actual
 	close(b.changed)

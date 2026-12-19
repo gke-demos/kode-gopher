@@ -92,18 +92,19 @@ func (sh *Shell) Setup(ctx context.Context, s *scenario.Scenario, vars map[strin
 			return nil, err
 		}
 	}
+	var scriptErr error
 	if s.Setup.Script != "" {
-		if err := sh.run(ctx, env, log, s.Path(s.Setup.Script)); err != nil {
-			return nil, err
-		}
+		scriptErr = sh.run(ctx, env, log, s.Path(s.Setup.Script))
 	}
+	// Read the exports even when the script failed: revert may need them
+	// to undo what it did before failing.
 	raw, err := os.ReadFile(varsFile) // #nosec G304 -- written by the scenario's own script, in our scratch dir
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(scriptErr, err)
 	}
 	out, err := scenario.ParseVars(raw)
-	if err != nil {
-		return nil, err
+	if err != nil || scriptErr != nil {
+		return out, errors.Join(scriptErr, err)
 	}
 	if s.Setup.Verify != "" {
 		if err := sh.verify(ctx, s, sh.env(s, merge(vars, out), varsFile), log); err != nil {
@@ -126,19 +127,20 @@ func (sh *Shell) verify(ctx context.Context, s *scenario.Scenario, env []string,
 	for {
 		// Each attempt is bounded too: a hung check must not outlive
 		// verify_timeout.
-		actx, cancel := context.WithDeadline(ctx, deadline.Add(poll))
+		actx, cancel := context.WithDeadline(ctx, deadline)
 		err := sh.run(actx, env, log, s.Path(s.Setup.Verify))
 		cancel()
-		if err == nil {
+		if err == nil && !time.Now().After(deadline) {
 			return nil
 		}
-		if time.Now().After(deadline) {
+		wait := min(poll, time.Until(deadline))
+		if wait <= 0 {
 			return fmt.Errorf("verify did not pass within %s", timeout)
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(poll):
+		case <-time.After(wait):
 		}
 	}
 }

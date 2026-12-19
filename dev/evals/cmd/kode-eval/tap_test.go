@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gke-demos/kode-gopher/dev/evals/tap"
 )
@@ -41,7 +42,12 @@ const request = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":
 
 func startTap(t *testing.T, logPath string) *exec.Cmd {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "--log", logPath, "--", "sh", "-c", server) // #nosec G204 -- this test binary
+	return startTapWith(t, logPath, server)
+}
+
+func startTapWith(t *testing.T, logPath, script string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "--log", logPath, "--", "sh", "-c", script) // #nosec G204 -- this test binary
 	cmd.Env = append(os.Environ(), "KODE_EVAL_TAP_TEST=1")
 	return cmd
 }
@@ -109,6 +115,37 @@ func TestTapClientGone(t *testing.T) {
 	_ = cmd.Wait()
 	recs := readLog(t, logPath)
 	if len(recs) != 1 || recs[0].NoResponse || len(recs[0].Result) == 0 {
+		t.Errorf("records = %+v", recs)
+	}
+}
+
+// TestTapServerGone: the server exits without answering while the client
+// keeps stdin open. The tap must still exit, and log the call as
+// unanswered.
+func TestTapServerGone(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "tap.jsonl")
+	cmd := startTapWith(t, logPath, "read line; exit 0")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdin.Close()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stdin.Write([]byte(request)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("the tap did not exit after its server did")
+	}
+	recs := readLog(t, logPath)
+	if len(recs) != 1 || !recs[0].NoResponse {
 		t.Errorf("records = %+v", recs)
 	}
 }

@@ -146,6 +146,13 @@ func TestLoadAllAndFilter(t *testing.T) {
 	if _, err := LoadAll(root); err == nil {
 		t.Error("want an error for a duplicate id")
 	}
+	// Loaded from a relative path, script paths are still absolute (a
+	// bare "verify.sh" would be looked up on PATH).
+	t.Chdir(filepath.Join(root, "a"))
+	rel, err := LoadAll(".")
+	if err != nil || len(rel) != 1 || !filepath.IsAbs(rel[0].Path("verify.sh")) {
+		t.Errorf("relative LoadAll = %v, %v", rel, err)
+	}
 }
 
 func TestParseVars(t *testing.T) {

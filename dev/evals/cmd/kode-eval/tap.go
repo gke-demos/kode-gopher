@@ -24,9 +24,13 @@ import (
 	"os/exec"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/gke-demos/kode-gopher/dev/evals/tap"
 )
+
+// clientGrace bounds the wait for the client pump after the server exits.
+const clientGrace = 2 * time.Second
 
 // cmdTap runs an MCP server as a child, forwarding stdio unchanged and
 // recording tools/call traffic to --log. It exits with the child's code.
@@ -78,13 +82,22 @@ func cmdTap(args []string) int {
 			_ = cmd.Process.Signal(s)
 		}
 	}()
+	clientDone := make(chan struct{})
 	go func() {
+		defer close(clientDone)
 		// Client EOF: close the server's stdin, its cue to shut down.
 		_ = tap.Pump(serverIn, os.Stdin, rec.FromClient)
 		_ = serverIn.Close()
 	}()
 	_ = tap.Pump(os.Stdout, serverOut, rec.FromServer)
 	waitErr := cmd.Wait()
+	// A request read just as the server exited may not be recorded yet.
+	// Give the client pump a moment; it can't be joined outright, since a
+	// client that keeps stdin open would block it forever.
+	select {
+	case <-clientDone:
+	case <-time.After(clientGrace):
+	}
 	rec.Flush()
 	if err := rec.Err(); err != nil {
 		fmt.Fprintln(os.Stderr, "kode-eval tap: writing log:", err)

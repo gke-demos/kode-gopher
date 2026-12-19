@@ -31,6 +31,7 @@ import (
 
 	"github.com/gke-demos/kode-gopher/dev/evals/corpus"
 	"github.com/gke-demos/kode-gopher/dev/evals/driver"
+	"github.com/gke-demos/kode-gopher/dev/evals/grade"
 	"github.com/gke-demos/kode-gopher/dev/evals/scenario"
 	"github.com/gke-demos/kode-gopher/dev/evals/tap"
 	"github.com/gke-demos/kode-gopher/internal/mcp"
@@ -73,6 +74,20 @@ func TestBudget(t *testing.T) {
 	}
 	if !NewBudget(0).Reserve(ctx, 1e9) {
 		t.Error("a zero budget is unlimited")
+	}
+	// Float residue after every reservation settled must not leave a
+	// fitting run waiting forever.
+	r := NewBudget(0.605)
+	for range 3 {
+		if !r.Reserve(ctx, 0.2) {
+			t.Fatal("reserve")
+		}
+		r.Settle(0.2, 0.135)
+	}
+	tctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if !r.Reserve(tctx, 0.2) {
+		t.Error("$0.20 fits $0.605 - $0.405 but was refused or waited")
 	}
 }
 
@@ -315,6 +330,15 @@ func TestConfigValidate(t *testing.T) {
 	if c.validate() == nil {
 		t.Error("a per-run budget over the total must be refused")
 	}
+	c.RunBudgetUSD, c.JudgeReserveUSD = 5, 0.25
+	if err := c.validate(); err != nil {
+		t.Errorf("without a judge its reserve doesn't count: %v", err)
+	}
+	c.Judge = &grade.Judge{Model: "haiku"}
+	if c.validate() == nil {
+		t.Error("a per-run budget plus the judge reserve over the total must be refused")
+	}
+	c.Judge = nil
 	c.RunBudgetUSD, c.Models = 1, []string{"sonnet", "sonnet"}
 	if c.validate() == nil {
 		t.Error("duplicate models must be refused")
@@ -327,6 +351,7 @@ func TestSecretScan(t *testing.T) {
 		"transcript.jsonl": `{"text":"token ya29.a0AfB_byC1234567890abcdefghij"}`,
 		"capture/x.json":   `{"refresh_token": "1//0gabcdefghijk"}`,
 		"tap.jsonl":        `{"result":"pods: 3, private_key absent"}`,
+		"calls.jsonl":      `{"result":"{\"refresh_token\": \"1//0gabcdefghijk\"}"}`,
 	}
 	for name, body := range files {
 		p := filepath.Join(dir, name)
@@ -339,7 +364,7 @@ func TestSecretScan(t *testing.T) {
 	}
 	got := secretScan(dir)
 	slices.Sort(got)
-	if want := []string{filepath.Join("capture", "x.json"), "transcript.jsonl"}; !slices.Equal(got, want) {
+	if want := []string{"calls.jsonl", filepath.Join("capture", "x.json"), "transcript.jsonl"}; !slices.Equal(got, want) {
 		t.Errorf("secretScan = %v, want %v", got, want)
 	}
 }

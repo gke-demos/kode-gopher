@@ -24,7 +24,9 @@ cd "$(dirname "$0")/../../.."
 
 CLUSTER="${KODE_EVAL_CLUSTER:-kode-evals}"
 STATE="${KODE_EVAL_STATE:-$PWD/.evals}"
-if kind get clusters | grep -qx "$CLUSTER"; then
+# A failed query must not read as "no cluster".
+clusters="$(kind get clusters)"
+if grep -qx "$CLUSTER" <<<"$clusters"; then
   kind delete cluster --name "$CLUSTER" --kubeconfig "$STATE/kubeconfig"
 else
   echo "no kind cluster '$CLUSTER'"

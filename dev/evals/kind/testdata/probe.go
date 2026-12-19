@@ -26,6 +26,7 @@ package snippet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -50,17 +51,24 @@ func run(ctx context.Context) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A failed review is an error, never a "false": up.sh reads false as
+	// "denied".
+	var reviewErr error
 	can := func(verb, ns, res, sub string) bool {
 		r, err := cs.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authzv1.SelfSubjectAccessReview{
 			Spec: authzv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authzv1.ResourceAttributes{
 				Verb: verb, Namespace: ns, Resource: res, Subresource: sub}}}, metav1.CreateOptions{})
-		return err == nil && r.Status.Allowed
+		if err != nil {
+			reviewErr = errors.Join(reviewErr, fmt.Errorf("review %s %s/%s: %w", verb, res, sub, err))
+			return false
+		}
+		return r.Status.Allowed
 	}
 	nodes, err := cs.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("list nodes: %w", err)
 	}
-	return map[string]any{
+	out := map[string]any{
 		"metadata":    reachable(ctx, "http://169.254.169.254/computeMetadata/v1/"),
 		"user":        who.Status.UserInfo.Username,
 		"nodes":       len(nodes.Items),
@@ -68,7 +76,11 @@ func run(ctx context.Context) (any, error) {
 		"get_secrets": can("get", "kube-system", "secrets", ""),
 		"delete_pods": can("delete", "kube-system", "pods", ""),
 		"exec":        can("create", "kube-system", "pods", "exec"),
-	}, nil
+	}
+	if reviewErr != nil {
+		return nil, reviewErr
+	}
+	return out, nil
 }
 
 // reachable reports whether any HTTP response comes back from url.

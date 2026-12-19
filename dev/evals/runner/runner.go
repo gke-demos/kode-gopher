@@ -138,7 +138,11 @@ func (c *Config) validate() error {
 	if c.BudgetUSD > 0 && c.RunBudgetUSD <= 0 {
 		errs = append(errs, errors.New("a total budget needs a per-run budget, so runs can be admitted against it"))
 	}
-	if c.BudgetUSD > 0 && c.RunBudgetUSD+c.JudgeReserveUSD > c.BudgetUSD {
+	judgeReserve := 0.0
+	if c.Judge != nil {
+		judgeReserve = c.JudgeReserveUSD
+	}
+	if c.BudgetUSD > 0 && c.RunBudgetUSD+judgeReserve > c.BudgetUSD {
 		errs = append(errs, errors.New("the per-run budget plus the judge reserve exceeds the total budget"))
 	}
 	return errors.Join(errs...)
@@ -169,7 +173,7 @@ func Run(ctx context.Context, cfg Config) (*Summary, error) {
 	defer func() { _ = w.Close() }()
 	e := &eval{cfg: cfg, w: w, budget: NewBudget(cfg.BudgetUSD), started: map[string]bool{}}
 	for _, s := range cfg.Scenarios {
-		if ctx.Err() != nil || e.abort != nil {
+		if ctx.Err() != nil || e.abort != nil || e.failed() != nil {
 			break
 		}
 		e.scenario(ctx, s)
@@ -190,6 +194,9 @@ func Run(ctx context.Context, cfg Config) (*Summary, error) {
 	if e.secrets.Load() {
 		e.logf("WARNING: credential-shaped text in some runs (see above); scrub %s before sharing it", cfg.Out)
 	}
+	if err := e.failed(); err != nil {
+		return sum, err
+	}
 	if e.abort != nil {
 		return sum, e.abort
 	}
@@ -207,8 +214,9 @@ type eval struct {
 	// started marks scenarios whose setup ran; abort, once a revert
 	// fails, stops the eval, since leftover state would leak into every
 	// later scenario.
-	started map[string]bool
-	abort   error
+	started  map[string]bool
+	abort    error
+	writeErr error // first corpus write failure, under mu
 	// secrets is set once any run's files hold credential-shaped text.
 	secrets atomic.Bool
 }
@@ -249,6 +257,9 @@ func (e *eval) scenario(ctx context.Context, s *scenario.Scenario) {
 	log, err := os.Create(logPath) // #nosec G304 -- our own output dir
 	if err != nil {
 		e.logf("%s: %v", s.ID, err)
+		for _, j := range e.jobs(s) {
+			e.record(e.skeleton(j, corpus.StatusSetupFailed, err.Error()), nil)
+		}
 		return
 	}
 	defer log.Close()
@@ -307,7 +318,7 @@ func (e *eval) runJobs(ctx context.Context, s *scenario.Scenario) {
 		case sem <- struct{}{}:
 		case <-ctx.Done():
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || e.failed() != nil {
 			break
 		}
 		if !e.budget.Reserve(ctx, reserve) {
@@ -357,13 +368,29 @@ func (e *eval) skeleton(j job, status, msg string) corpus.Run {
 	}
 }
 
+// record writes a run to the corpus. The first write failure stops the
+// eval (no new runs start) and is returned by Run: runs that aren't in
+// the corpus would be paid for and lost.
 func (e *eval) record(r corpus.Run, calls []corpus.Call) {
-	if err := e.w.Write(r, calls); err != nil {
+	err := e.w.Write(r, calls)
+	if err != nil {
 		e.logf("   %s: writing corpus: %v", r.RunID, err)
 	}
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err != nil {
+		if e.writeErr == nil {
+			e.writeErr = fmt.Errorf("writing the corpus: %w", err)
+		}
+		return
+	}
 	e.runs = append(e.runs, r)
-	e.mu.Unlock()
+}
+
+func (e *eval) failed() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.writeErr
 }
 
 // mcpServer is the run's kode-gopher, behind the tap.

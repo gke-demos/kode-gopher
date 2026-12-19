@@ -99,7 +99,7 @@ func writeSummary(path string, sum *Summary) error {
 
 // secretRE matches credential-shaped text: an OAuth access token, a
 // refresh token or private key in JSON (ADC files), a PEM private key.
-var secretRE = regexp.MustCompile(`ya29\.[0-9A-Za-z_-]{20,}|"refresh_token"\s*:\s*"[^"]{8,}|"private_key"\s*:\s*"-----BEGIN|-----BEGIN [A-Z ]*PRIVATE KEY-----`)
+var secretRE = regexp.MustCompile(`ya29\.[0-9A-Za-z_-]{20,}|\\?"refresh_token\\?"\s*:\s*\\?"[^"\\]{8,}|\\?"private_key\\?"\s*:\s*\\?"-----BEGIN|-----BEGIN [A-Z ]*PRIVATE KEY-----`)
 
 // secretScan lists the files under a run dir holding credential-shaped
 // text. A snippet that reads the forwarded ADC file (gcp set) or dumps

@@ -306,3 +306,33 @@ func TestWriterRoundTrip(t *testing.T) {
 		t.Errorf("calls = %+v, %v", calls, err)
 	}
 }
+
+// TestFromTapInputSelection mirrors kode-gopher's prepareInputFiles:
+// whitespace-only code falls back to files; code plus files is rejected.
+func TestFromTapInputSelection(t *testing.T) {
+	ws, _ := json.Marshal(mcp.ExecuteGoCodeArgs{Code: "  \n", Files: map[string]string{"main.go": snippet}})
+	if c := FromTap(tap.Record{Tool: ExecTool, Arguments: ws}); c.Input != "files" || c.CodeSHA256 != hashFiles(map[string]string{"main.go": snippet}) {
+		t.Errorf("whitespace code: input %q", c.Input)
+	}
+	both, _ := json.Marshal(mcp.ExecuteGoCodeArgs{Code: snippet, Files: map[string]string{"main.go": snippet}})
+	if c := FromTap(tap.Record{Tool: ExecTool, Arguments: both}); c.Input != "both" || c.CodeSHA256 != "" {
+		t.Errorf("code and files: input %q sha %q", c.Input, c.CodeSHA256)
+	}
+}
+
+// TestJoinCaptureSkipsRejected: a call rejected as invalid input has no
+// capture record, so it must not take its successful retry's.
+func TestJoinCaptureSkipsRejected(t *testing.T) {
+	sha := hashFiles(map[string]string{"main.go": snippet})
+	calls := []Call{
+		{Seq: 1, Tool: ExecTool, Outcome: OutcomeToolError, ErrorKind: "tool:invalid_input", CodeSHA256: sha},
+		{Seq: 2, Tool: ExecTool, Outcome: OutcomeOK, CodeSHA256: sha},
+	}
+	recs := []mcp.CaptureRecord{{Status: "ok", Stage: "done", Files: map[string]string{"main.go": snippet}}}
+	if n := JoinCapture(calls, recs); n != 1 || calls[0].CaptureStatus != "" || calls[1].CaptureStatus != "ok" {
+		t.Errorf("matched %d: %+v / %+v", n, calls[0], calls[1])
+	}
+	if got := classifyToolError("provide either `code` (single-file) or `files` (multi-file), not both"); got != "invalid_input" {
+		t.Errorf("classifyToolError = %q", got)
+	}
+}

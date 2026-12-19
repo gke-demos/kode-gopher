@@ -67,14 +67,16 @@ func ReadCaptureDir(dir string) ([]mcp.CaptureRecord, error) {
 // JoinCapture copies the server's view of each execute_go_code call
 // (its status, e.g. normalize_error, and the stage a pre-build failure
 // stopped at) onto the matching Call. A record matches the earliest
-// unmatched call with the same source; calls must be in Seq order. It
-// returns how many calls matched.
+// unmatched call with the same source; calls must be in Seq order. Calls
+// the server rejected as invalid input never reach the capture, so they
+// don't take part (a rejected call would otherwise take its retry's
+// record). It returns how many calls matched.
 func JoinCapture(calls []Call, recs []mcp.CaptureRecord) int {
 	used := make([]bool, len(recs))
 	matched := 0
 	for i := range calls {
 		c := &calls[i]
-		if c.Tool != ExecTool || c.CodeSHA256 == "" {
+		if c.Tool != ExecTool || c.CodeSHA256 == "" || c.ErrorKind == "tool:invalid_input" {
 			continue
 		}
 		for j, rec := range recs {

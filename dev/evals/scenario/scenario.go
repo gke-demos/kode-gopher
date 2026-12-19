@@ -176,7 +176,10 @@ func Load(dir string) (*Scenario, error) {
 	if err := dec.Decode(&s); err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, FileName), err)
 	}
-	s.Dir = dir
+	// Absolute, so script paths never fall back to a PATH lookup.
+	if s.Dir, err = filepath.Abs(dir); err != nil {
+		return nil, err
+	}
 	if err := s.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, FileName), err)
 	}
