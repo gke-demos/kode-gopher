@@ -1,0 +1,35 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+id: error-logs
+set: gcp
+title: Rank Kubernetes containers by ERROR log volume in Cloud Logging
+tags: [gcp, logging-api, gke]
+prompt: |
+  In project {{.project}}, which Kubernetes containers logged the most
+  ERROR-or-worse entries in Cloud Logging over the last hour? Give the top 3
+  with their namespace and counts.
+setup:
+  script: setup.sh
+truth:
+  summary: |
+    Over the hour before the scenario started, the top containers by
+    ERROR-or-worse k8s_container entries were: {{.top}}. Counts drift as time
+    passes, so the ranking matters more than exact numbers.
+  facts:
+    - id: top-container
+      text: '{{if eq .top_container ""}}Says there were no ERROR entries.{{else}}Names {{.top_container}} as the top (or a top-3) container.{{end}}'
+      critical: true
+      match: ['{{if eq .top_container ""}}\bno (errors?|containers?|logs?|entries)\b|\bzero\b|\bnone\b{{else}}{{re .top_container}}{{end}}']
+    - id: ranking
+      text: 'Gives a top 3 consistent with: {{.top}}.'

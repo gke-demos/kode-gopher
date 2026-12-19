@@ -51,7 +51,7 @@ func TestShippedScenarios(t *testing.T) {
 			}
 		}
 	}
-	if sets[SetK8s] < 1 {
+	if sets[SetK8s] < 5 || sets[SetGCP] < 1 {
 		t.Errorf("sets = %v", sets)
 	}
 }

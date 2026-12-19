@@ -9,10 +9,11 @@ It serves two purposes:
 1. **Evals of kode-gopher itself.** Pass rates, cost, turns and failure
    modes per scenario and model. Run them before and after a change to the
    tool description, the executor or the sandbox image.
-2. **A corpus for SDK design.** Every program the model wrote is kept with
-   its imports, build and run outcome, and error category. An analyzer
-   over the corpus (a follow-up change) reports what recurs, which decides
-   what a wrapper SDK should take over.
+2. **A corpus for SDK design.** `kode-eval analyze` reports which packages
+   programs import, which client constructors and client-go chains they
+   call, which statement blocks and helpers recur across runs, how builds
+   fail, and how often `sdk/gkeutil` is used. That evidence decides what a
+   wrapper SDK should take over.
 
 Live runs need a cluster and spend money, so they never run in CI. The
 unit tests (`go test ./dev/evals/...`) are hermetic: they use fake
@@ -34,7 +35,10 @@ go build -o bin/kode-eval ./dev/evals/cmd/kode-eval
 bin/kode-eval list
 bin/kode-eval run --models sonnet,haiku --reps 1 --judge-model haiku --budget 5
 
-# 3. Delete the cluster.
+# 3. Analyze one or more corpora.
+bin/kode-eval analyze .evals/runs/<timestamp> > analysis.md
+
+# 4. Delete the cluster.
 dev/evals/kind/down.sh
 ```
 
@@ -243,6 +247,21 @@ scenario, so a malformed one fails presubmit.
 | id | shape |
 |---|---|
 | `crashloop` | pods, events, container logs |
+| `owner-chain` | ownerReferences: Pod → Job → CronJob |
+| `endpoints-empty` | Service selector → EndpointSlices → pods (adapted from k8s-lookout's triage case) |
+| `sched-taint` | nodes, labels, taints, scheduling events |
+| `config-override` | ConfigMaps, `env` vs `envFrom` |
+| `rollout-stuck` | Deployment → ReplicaSets, revisions, image pull |
+| `oom` | container status, last termination, resources |
+
+**gcp set** (opt-in, never in CI): `gke-inventory` (Container API),
+`quota-headroom` (Compute regional quotas), `error-logs` (Cloud Logging).
+They need `--project` and `gcloud` for the read-only truth scripts. On this
+set kode-gopher forwards your local ADC into the sandbox, unrestricted,
+because forwarded credentials can't be narrowed to read-only scopes. The
+prompts ask for reads only, but nothing enforces that, so run this set
+only against a project where that's acceptable. Sandboxes still run on the
+kind cluster.
 
 ## Grading
 
@@ -290,3 +309,28 @@ tokens and its own tool-call count. The tap captures tool traffic. To add
 core-agent or a Gemini harness, implement `Driver` (start with
 `driver/claude.go`), register it in `driver.New`, and add a transcript
 parser test.
+
+## Analyzer
+
+`kode-eval analyze [--format md|json] [--top N] [--min-runs N] <dir>...`
+reads `runs.jsonl` and `calls.jsonl` from each directory and computes code
+features from the stored source, so the analysis can change without new
+runs. Build-failure categories are recomputed from the stored excerpts
+too. Run ids repeat across evals, so with several directories each run id
+is prefixed with `<n>-<dir name>/`. It reports:
+
+- an overview and per-scenario pass rates
+- failures by kind, with an example
+- retries
+- imports
+- client construction (`rest.InClusterConfig`, `kubernetes.NewForConfig`,
+  `container.NewClusterManagerClient`, ...)
+- package functions and client-go method chains
+  (`CoreV1().Pods().List()`)
+- **repeated statement blocks**: runs of consecutive top-level statements
+  that recur across runs, with local names renamed, package aliases
+  resolved to import paths and literals blanked
+- repeated helper functions and helper names
+- `sdk/gkeutil` usage, including `lookup_package_docs` calls that name it
+
+A program counts once per run, however often it was resent.

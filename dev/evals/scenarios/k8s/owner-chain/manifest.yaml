@@ -1,0 +1,55 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nightly-report
+spec:
+  schedule: "0 3 * * *"
+  suspend: true
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels: {app: nightly-report}
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: report
+              image: registry.invalid/reports/nightly:v7
+              command: [/bin/report, --since=24h]
+              resources:
+                requests: {cpu: 10m, memory: 16Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reports-api
+  labels: {app: reports-api}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: reports-api}
+  template:
+    metadata:
+      labels: {app: reports-api}
+    spec:
+      containers:
+        - name: api
+          image: busybox:1.36
+          command: [sh, -c, 'while true; do sleep 30; done']
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}

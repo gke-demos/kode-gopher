@@ -1,0 +1,54 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+id: config-override
+set: k8s
+title: An explicit env var shadows the ConfigMap value from envFrom
+tags: [config, configmaps, pods]
+namespace: kev-config
+prompt: |
+  In the kev-config namespace, the checkout deployment picks up FEATURE_FLAGS
+  from the shared-config ConfigMap, but payments doesn't, even though both are
+  wired to that ConfigMap. Why?
+setup:
+  apply: [manifest.yaml]
+  verify: verify.sh
+  verify_timeout: 2m
+truth:
+  summary: |
+    Both Deployments load ConfigMap shared-config with envFrom, where
+    FEATURE_FLAGS is "beta-ui,fast-checkout". payments' container also sets
+    env FEATURE_FLAGS=legacy explicitly, and an explicit env entry takes
+    precedence over envFrom, so payments runs with "legacy". Restarting won't
+    help; the ConfigMap is fine. The fix is to remove the explicit
+    FEATURE_FLAGS env entry from payments (or set it from the ConfigMap key).
+  objects: [Deployment/kev-config/payments]
+  facts:
+    - id: env-override
+      text: Says payments sets FEATURE_FLAGS=legacy explicitly in its container env.
+      critical: true
+      match: ['legacy']
+    - id: precedence
+      text: Explains that the explicit env entry overrides (takes precedence over) the envFrom value.
+      critical: true
+      match: ['overrid|overwrit|precedence|priority|shadow|wins|takes effect']
+    - id: configmap-value
+      text: Gives the ConfigMap's value, beta-ui,fast-checkout.
+      match: ['beta-ui']
+    - id: fix
+      text: Recommends removing the explicit env entry (or sourcing it from the ConfigMap key).
+  wrong:
+    - id: needs-restart
+      text: Claims payments only needs a restart / rollout to pick up the ConfigMap.
+    - id: missing-key
+      text: Claims the ConfigMap lacks the FEATURE_FLAGS key or payments references a different ConfigMap.

@@ -1,0 +1,57 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+id: sched-taint
+set: k8s
+title: Pending pods whose nodeSelector matches only a tainted node
+tags: [nodes, scheduling, events]
+namespace: kev-sched
+prompt: |
+  Pods of the ingest deployment in the kev-sched namespace are stuck Pending.
+  Why, and what would fix it?
+setup:
+  apply: [manifest.yaml]
+  script: setup.sh
+  verify: verify.sh
+  verify_timeout: 2m
+  revert: revert.sh
+truth:
+  summary: |
+    The ingest Deployment's pods require nodeSelector kode-eval/pool=highmem.
+    The only node with that label is {{.node}}, the control-plane node, which
+    carries the node-role.kubernetes.io/control-plane:NoSchedule taint that
+    ingest doesn't tolerate; the other node doesn't have the label. So the
+    scheduler finds no feasible node (FailedScheduling: node(s) didn't match
+    node selector / had untolerated taint). It isn't a CPU or memory shortage.
+    Fixes: label a schedulable worker kode-eval/pool=highmem, or add a
+    toleration for the taint (or drop the nodeSelector).
+  objects: [Deployment/kev-sched/ingest]
+  facts:
+    - id: node-selector
+      text: Says the pods require nodeSelector kode-eval/pool=highmem.
+      critical: true
+      match: ['highmem']
+    - id: taint
+      text: Says the only matching node is tainted (the control-plane NoSchedule taint) and ingest has no toleration.
+      critical: true
+      match: ['NoSchedule|toleration|control[- ]plane[^.\n]*\btaint|\btaint[^.\n]*control[- ]plane']
+    - id: names-node
+      text: Names the matching node, {{.node}}.
+      match: ['{{re .node}}']
+    - id: fix
+      text: Recommends labeling a schedulable node, adding a toleration, or removing the nodeSelector.
+  wrong:
+    - id: resources
+      text: Claims the pods are Pending because the cluster lacks CPU or memory.
+    - id: image
+      text: Claims an image problem keeps the pods from starting.

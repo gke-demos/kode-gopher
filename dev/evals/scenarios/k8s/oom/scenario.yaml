@@ -1,0 +1,53 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+id: oom
+set: k8s
+title: A container killed for exceeding its memory limit
+tags: [pods, resources, container-status]
+namespace: kev-oom
+prompt: |
+  Pods of the thumbnailer deployment in kev-oom keep restarting. What's the
+  root cause?
+setup:
+  apply: [manifest.yaml]
+  verify: verify.sh
+  verify_timeout: 3m
+truth:
+  summary: |
+    thumbnailer's container allocates a 64 MiB buffer per batch but has a
+    32Mi memory limit, so the kernel OOM-kills it (last state Terminated,
+    reason OOMKilled, exit code 137) and it restarts into CrashLoopBackOff.
+    The logs show only "processing batch" before each kill. The fix is to raise
+    the memory limit (above the working set, e.g. 128Mi) or make the job use
+    less memory.
+  objects: [Deployment/kev-oom/thumbnailer]
+  facts:
+    - id: oomkilled
+      text: Says the container is OOMKilled.
+      critical: true
+      match: ['\bOOM[- ]?kill(ed)?\b|out of memory|exceed(s|ed|ing)? (its |the )?memory limit']
+    - id: limit
+      text: Names the 32Mi memory limit as too low.
+      critical: true
+      match: ['32 ?Mi']
+    - id: exit-137
+      text: Reports exit code 137.
+      match: ['137']
+    - id: fix
+      text: Recommends raising the memory limit or reducing the job's memory use.
+  wrong:
+    - id: app-error
+      text: Claims the application exits on its own with an error (not killed).
+    - id: image
+      text: Claims an image problem is the cause.
