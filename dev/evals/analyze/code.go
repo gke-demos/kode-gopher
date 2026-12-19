@@ -68,27 +68,36 @@ func init() {
 }
 
 // defaultName guesses an unaliased import's package name: the last
-// element, or the one before it for version directories (k8s.io/api/
-// core/v1 is imported as v1 but its importers alias it; container/
-// apiv1's package is container).
+// element, or the one before it for version directories. Kubernetes API
+// group versions really are packages named v1, v1beta1, … (k8s.io/api/
+// core/v1, …/apis/meta/v1); elsewhere a version element is a module's
+// major version (k8s.io/klog/v2 is klog) or an API version (google.
+// golang.org/api/compute/v1 is compute). A Cloud client's apivN directory
+// takes its parent's name (container/apiv1 is container, monitoring/
+// apiv3/v2 is monitoring).
 var versionRE = regexp.MustCompile(`^v\d+((alpha|beta)\d*)?$`)
 
 func defaultName(path string) string {
 	elems := strings.Split(path, "/")
+	if len(elems) > 1 && versionRE.MatchString(elems[len(elems)-1]) && !k8sAPIVersion(path) {
+		elems = elems[:len(elems)-1]
+	}
 	last := elems[len(elems)-1]
 	if strings.HasPrefix(last, "apiv") && len(elems) > 1 {
-		return elems[len(elems)-2]
-	}
-	// google.golang.org/api/compute/v1 is package compute (k8s.io/api/core/v1
-	// really is package v1).
-	if strings.HasPrefix(path, "google.golang.org/api/") && versionRE.MatchString(last) && len(elems) > 3 {
 		return elems[len(elems)-2]
 	}
 	if i := strings.Index(last, ".v"); i > 0 { // gopkg.in/yaml.v3
 		last = last[:i]
 	}
 	last = strings.TrimPrefix(last, "go-")
+	last = strings.TrimSuffix(last, "-go") // github.com/googleapis/gax-go/v2 is gax
 	return strings.ReplaceAll(last, "-", "")
+}
+
+// k8sAPIVersion reports whether path is a Kubernetes-style API group
+// version package, whose name is the version itself.
+func k8sAPIVersion(path string) bool {
+	return strings.HasPrefix(path, "k8s.io/api/") || strings.Contains(path, "/apis/")
 }
 
 // inspect parses a program's .go files into features. Files that don't
@@ -161,9 +170,13 @@ func pkgCalls(file *ast.File, imports map[string]string) []string {
 	return out
 }
 
-// chains finds outermost method-call chains of two or more calls rooted
-// at a local value: cs.CoreV1().Pods(ns).List(ctx, o) is
-// "CoreV1().Pods().List()". Calls on package names are pkgCalls.
+// chains finds outermost method-call chains of two or more calls:
+// cs.CoreV1().Pods(ns).List(ctx, o) is "CoreV1().Pods().List()". A chain
+// rooted at a package call keeps the package's name
+// (kubernetes.NewForConfigOrDie(c).CoreV1() is
+// "kubernetes.NewForConfigOrDie().CoreV1()"), one rooted at a function
+// call starts at the first method (client().CoreV1().Pods() is
+// "CoreV1().Pods()"). A lone package call is a pkgCall, not a chain.
 func chains(file *ast.File, imports map[string]string) []string {
 	var out []string
 	inner := map[*ast.CallExpr]bool{}
@@ -177,7 +190,7 @@ func chains(file *ast.File, imports map[string]string) []string {
 		for {
 			sel, ok := cur.Fun.(*ast.SelectorExpr)
 			if !ok {
-				return true
+				break // rooted at a plain function call: client().CoreV1()
 			}
 			parts = append(parts, sel.Sel.Name+"()")
 			if next, ok := sel.X.(*ast.CallExpr); ok {
@@ -187,7 +200,7 @@ func chains(file *ast.File, imports map[string]string) []string {
 			}
 			if id, ok := sel.X.(*ast.Ident); ok {
 				if _, isPkg := imports[id.Name]; isPkg {
-					return true
+					parts[len(parts)-1] = id.Name + "." + parts[len(parts)-1]
 				}
 			}
 			break

@@ -31,6 +31,9 @@ func (r *Report) Markdown() string {
 		o.Runs, kv(o.RunsByStatus), o.Graded, o.Passed, o.CostUSD, o.OutputTokens)
 	fmt.Fprintf(&b, "%d tool calls (%s). execute_go_code outcomes: %s. %d distinct programs in %d runs, median %d lines; %d tidied. Median build %d ms, median call %d ms end to end.\n\n",
 		o.Calls, kv(o.CallsByTool), kv(o.ExecOutcomes), o.Programs, o.RunsWithCode, o.MedianLines, o.Tidied, o.MedianBuildMS, o.MedianCallMS)
+	if o.Withheld > 0 {
+		fmt.Fprintf(&b, "**%d examples withheld for holding credential-shaped text.** The corpus itself still has them; don't share it.\n\n", o.Withheld)
+	}
 
 	section(&b, "Scenarios")
 	b.WriteString("| scenario | runs | passed | not run | cost | mean exec calls |\n|---|---|---|---|---|---|\n")

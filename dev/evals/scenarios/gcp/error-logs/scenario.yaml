@@ -30,6 +30,6 @@ truth:
     - id: top-container
       text: '{{if eq .top_container ""}}Says there were no ERROR entries.{{else}}Names {{.top_container}} as the top (or a top-3) container.{{end}}'
       critical: true
-      match: ['{{if eq .top_container ""}}\bno (errors?|containers?|logs?|entries)\b|\bzero\b|\bnone\b{{else}}{{re .top_container}}{{end}}']
+      match: ['{{if eq .top_container ""}}\bno (errors?|containers?|logs?|entries)\b|\bzero\b|\bnone\b{{else}}(^|[^-\w]){{re .top_container}}([^-\w]|$){{end}}']
     - id: ranking
       text: 'Gives a top 3 consistent with: {{.top}}.'

@@ -28,7 +28,9 @@ spec:
         - name: thumbnailer
           image: busybox:1.36
           # dd allocates its whole block size: 64 MiB against a 32Mi limit.
-          command: [sh, -c, 'echo "processing batch"; dd if=/dev/zero of=/dev/null bs=64M count=4; sleep 5']
+          # exec: dd is the container's main process, so the OOM kill ends the
+          # container (exit 137) whatever the host's OOM-group setting.
+          command: [sh, -c, 'echo "processing batch"; exec dd if=/dev/zero of=/dev/null bs=64M count=4']
           resources:
             requests: {cpu: 10m, memory: 16Mi}
             limits: {memory: 32Mi}

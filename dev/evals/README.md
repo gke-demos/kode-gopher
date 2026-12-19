@@ -107,7 +107,9 @@ For each scenario in turn:
 After each run the runner scans the run's files for credential-shaped
 text (OAuth access tokens, refresh tokens, private keys) and warns if it
 finds any. It doesn't rewrite them. On the gcp set a snippet can read the
-forwarded ADC file, so check the warning before sharing a corpus.
+forwarded ADC file, so check the warning before sharing a corpus. The
+analyzer applies the same scan to the examples it prints and replaces
+any match with `[withheld: credential-shaped text]`.
 
 **Identity on kind.** kode-gopher's shipped sandbox template mounts no
 ServiceAccount token, because on GKE snippets reach clusters with Google
@@ -324,7 +326,8 @@ is prefixed with `<n>-<dir name>/`. It reports:
 - retries
 - imports
 - client construction (`rest.InClusterConfig`, `kubernetes.NewForConfig`,
-  `container.NewClusterManagerClient`, ...)
+  `container.NewClusterManagerClient`, ...; standard-library functions
+  such as `context.WithTimeout` are left out)
 - package functions and client-go method chains
   (`CoreV1().Pods().List()`)
 - **repeated statement blocks**: runs of consecutive top-level statements

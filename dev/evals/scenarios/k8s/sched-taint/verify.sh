@@ -13,6 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The scheduler has said why it can't place an ingest pod.
+# The labelled node exists, every ingest pod is still Pending, and the
+# scheduler has said a node had an untolerated taint.
 set -euo pipefail
-kubectl -n "$NS" get events --field-selector reason=FailedScheduling -o name | grep -q .
+kubectl get nodes -l kode-eval/pool=highmem -o name | grep -q .
+phases="$(kubectl -n "$NS" get pods -l app=ingest -o jsonpath='{.items[*].status.phase}')"
+[ -n "$phases" ] && [ -z "$(tr ' ' '\n' <<<"$phases" | grep -v '^Pending$' || true)" ]
+kubectl -n "$NS" get events --field-selector reason=FailedScheduling -o jsonpath='{.items[*].message}' | grep -q 'untolerated taint'

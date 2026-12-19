@@ -168,7 +168,13 @@ func helpers(progs []program, opts Options) []Repeat {
 		if out[i].Runs != out[j].Runs {
 			return out[i].Runs > out[j].Runs
 		}
-		return out[i].Name < out[j].Name
+		if out[i].Name != out[j].Name {
+			return out[i].Name < out[j].Name
+		}
+		if out[i].Statements != out[j].Statements {
+			return out[i].Statements > out[j].Statements
+		}
+		return out[i].Example < out[j].Example
 	})
 	return head(out, opts.Top)
 }

@@ -18,6 +18,9 @@ package analyze
 
 import (
 	"encoding/json"
+	"go/parser"
+	"go/token"
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,6 +205,11 @@ func TestDefaultName(t *testing.T) {
 		"google.golang.org/api/compute/v1":        "compute",
 		"google.golang.org/api/container/v1beta1": "container",
 		"google.golang.org/api/option":            "option",
+		"cloud.google.com/go/monitoring/apiv3/v2": "monitoring",
+		"k8s.io/klog/v2":                          "klog",
+		"github.com/googleapis/gax-go/v2":         "gax",
+		"k8s.io/apimachinery/pkg/apis/meta/v1":    "v1",
+		"sigs.k8s.io/gateway-api/apis/v1beta1":    "v1beta1",
 	} {
 		if got := defaultName(path); got != want {
 			t.Errorf("defaultName(%q) = %q, want %q", path, got, want)
@@ -234,5 +242,74 @@ func TestQualify(t *testing.T) {
 	r := Analyze(append(r1, r2...), append(c1, c2...), Options{})
 	if r.Overview.Runs != 4 || r.Overview.Programs != 4 || r.Overview.RunsWithCode != 4 {
 		t.Errorf("overview = %+v", r.Overview)
+	}
+}
+
+func TestIsConstructor(t *testing.T) {
+	for key, want := range map[string]bool{
+		"k8s.io/client-go/kubernetes.NewForConfig":                    true,
+		"k8s.io/client-go/rest.InClusterConfig":                       true,
+		"cloud.google.com/go/container/apiv1.NewClusterManagerClient": true,
+		"context.WithTimeout":                                         false,
+		"errors.New":                                                  false,
+		"text/tabwriter.NewWriter":                                    false,
+		"encoding/json.NewEncoder":                                    false,
+		"k8s.io/client-go/kubernetes.Interface":                       false,
+	} {
+		if got := isConstructor(key); got != want {
+			t.Errorf("isConstructor(%q) = %v, want %v", key, got, want)
+		}
+	}
+}
+
+func TestChains(t *testing.T) {
+	const src = `package main
+
+func run() {
+	cs.CoreV1().Pods("a").List(ctx, o)
+	client().AppsV1().Deployments("b").Get(ctx, "d", o)
+	kubernetes.NewForConfigOrDie(cfg).CoreV1().Nodes().List(ctx, o)
+	kubernetes.NewForConfig(cfg)
+	x.Single()
+}
+`
+	f, err := parser.ParseFile(token.NewFileSet(), "main.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := chains(f, map[string]string{"kubernetes": "k8s.io/client-go/kubernetes"})
+	want := []string{"CoreV1().Pods().List()", "AppsV1().Deployments().Get()", "kubernetes.NewForConfigOrDie().CoreV1().Nodes().List()"}
+	if !slices.Equal(got, want) {
+		t.Errorf("chains = %q, want %q", got, want)
+	}
+}
+
+// TestFailuresPrograms: Sites counts calls, Programs distinct programs; a
+// program resent unchanged is one program.
+func TestFailuresPrograms(t *testing.T) {
+	calls := []corpus.Call{
+		{RunID: "a", Seq: 1, ErrorKind: "run:exit", CodeSHA256: "s1"},
+		{RunID: "a", Seq: 2, ErrorKind: "run:exit", CodeSHA256: "s1"},
+		{RunID: "a", Seq: 3, ErrorKind: "run:exit", CodeSHA256: "s2"},
+		{RunID: "b", Seq: 1, ErrorKind: "run:exit", CodeSHA256: "s1"},
+	}
+	got := failures(calls, 10)
+	if len(got) != 1 || got[0].Sites != 4 || got[0].Programs != 3 || got[0].Runs != 2 {
+		t.Errorf("failures = %+v", got)
+	}
+}
+
+// TestWithholdSecrets: an example holding credential-shaped text never
+// reaches the report.
+func TestWithholdSecrets(t *testing.T) {
+	r := &Report{
+		Failures: []Count{{Key: "run:exit", Example: `{"refresh_token": "1//0abcdefghijkl"}`}, {Key: "run:panic", Example: "nil map"}},
+		Windows:  []Repeat{{Example: "tok := \"ya29." + strings.Repeat("a", 30) + "\""}},
+	}
+	if n := r.withholdSecrets(); n != 2 {
+		t.Errorf("withheld %d, want 2", n)
+	}
+	if r.Failures[0].Example != withheldExample || r.Failures[1].Example != "nil map" || r.Windows[0].Example != withheldExample {
+		t.Errorf("report = %+v / %+v", r.Failures, r.Windows)
 	}
 }

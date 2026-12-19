@@ -38,7 +38,7 @@ truth:
     - id: names-cronjob
       text: Names the CronJob nightly-report as the top-level owner.
       critical: true
-      match: ['nightly-report\b', 'cron ?job']
+      match: ['nightly-report([^-\w]|$)', 'cron ?job']
     - id: image-pull
       text: Says the pod can't pull its image (ErrImagePull / ImagePullBackOff for registry.invalid/reports/nightly:v7).
       critical: true

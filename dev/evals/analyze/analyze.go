@@ -25,6 +25,7 @@ package analyze
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"sort"
 	"strings"
@@ -94,6 +95,8 @@ type Overview struct {
 	MedianLines   int            `json:"median_lines"`
 	MedianBuildMS int64          `json:"median_build_ms"`
 	MedianCallMS  int64          `json:"median_call_ms"`
+	// Withheld counts examples replaced for holding credential-shaped text.
+	Withheld int `json:"withheld_examples,omitempty"`
 }
 
 // Count is one ranked item: how many programs and runs have it.
@@ -171,8 +174,34 @@ func Analyze(runs []corpus.Run, calls []corpus.Call, opts Options) *Report {
 	r.Gkeutil = gkeutil(progs, calls)
 	r.Retries = retries(calls)
 	r.Scenarios = scenarios(runs)
+	r.Overview.Withheld = r.withholdSecrets()
 	return r
 }
+
+// withholdSecrets replaces every example holding credential-shaped text
+// (the runner's own scan) and returns how many it replaced. The runner
+// warns about such runs, but the analysis is what gets shared.
+func (r *Report) withholdSecrets() int {
+	n := 0
+	fix := func(s *string) {
+		if corpus.HasSecret(*s) {
+			*s, n = withheldExample, n+1
+		}
+	}
+	for _, cs := range [][]Count{r.Failures, r.Imports, r.PkgCalls, r.Constructors, r.Chains, r.HelperNames} {
+		for i := range cs {
+			fix(&cs[i].Example)
+		}
+	}
+	for _, rs := range [][]Repeat{r.Windows, r.Helpers} {
+		for i := range rs {
+			fix(&rs[i].Example)
+		}
+	}
+	return n
+}
+
+const withheldExample = "[withheld: credential-shaped text]"
 
 func overview(runs []corpus.Run, calls []corpus.Call) Overview {
 	o := Overview{RunsByStatus: map[string]int{}, CallsByTool: map[string]int{}, ExecOutcomes: map[string]int{}}
@@ -328,8 +357,18 @@ func head[T any](s []T, n int) []T {
 }
 
 // isConstructor picks package functions that build a client or config.
+// Standard-library packages (no dot in the first path element) are left
+// out: context.WithTimeout, errors.New and json.NewEncoder are in nearly
+// every program and would crowd out the clients.
 func isConstructor(key string) bool {
 	i := strings.LastIndex(key, ".")
+	if i < 0 {
+		return false
+	}
+	first, _, _ := strings.Cut(key[:i], "/")
+	if !strings.Contains(first, ".") {
+		return false
+	}
 	fn := key[i+1:]
 	for _, p := range []string{"New", "Dial", "InClusterConfig", "BuildConfigFrom", "FindDefaultCredentials", "DefaultTokenSource", "RESTConfig", "NewForConfig", "With"} {
 		if strings.HasPrefix(fn, p) {
@@ -351,9 +390,12 @@ func Qualify(prefix string, runs []corpus.Run, calls []corpus.Call) {
 	}
 }
 
+// failures ranks failure kinds: Sites counts calls, Programs distinct
+// (run, source) programs, so a program resent unchanged counts once.
 func failures(calls []corpus.Call, top int) []Count {
 	by := map[string]*Count{}
 	runs := map[string]map[string]bool{}
+	progs := map[string]map[string]bool{}
 	for _, c := range calls {
 		kind := failureKind(c)
 		if kind == "" {
@@ -364,14 +406,19 @@ func failures(calls []corpus.Call, top int) []Count {
 			cnt = &Count{Key: kind, Example: firstLine(c.ErrorExcerpt)}
 			by[kind] = cnt
 			runs[kind] = map[string]bool{}
+			progs[kind] = map[string]bool{}
 		}
 		cnt.Sites++
-		cnt.Programs++
+		prog := c.CodeSHA256
+		if prog == "" {
+			prog = fmt.Sprintf("seq:%d", c.Seq) // no source: count the call
+		}
+		progs[kind][c.RunID+"\x00"+prog] = true
 		runs[kind][c.RunID] = true
 	}
 	out := make([]Count, 0, len(by))
 	for k, c := range by {
-		c.Runs = len(runs[k])
+		c.Runs, c.Programs = len(runs[k]), len(progs[k])
 		out = append(out, *c)
 	}
 	sortCounts(out)

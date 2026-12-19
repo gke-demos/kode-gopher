@@ -17,7 +17,17 @@
 # entries in the last hour, counted by namespace/container.
 set -euo pipefail
 p="${KODE_EVAL_project:?}"
-rows="$(gcloud logging read 'resource.type="k8s_container" AND severity>=ERROR' --project "$p"   --freshness=1h --limit=5000   --format='value(resource.labels.namespace_name,resource.labels.container_name)'   | awk '{print $1"/"$2}' | sort | uniq -c | sort -rn | head -3)"
+limit=5000
+raw="$(gcloud logging read 'resource.type="k8s_container" AND severity>=ERROR' --project "$p" \
+  --freshness=1h --limit="$limit" \
+  --format='value(resource.labels.namespace_name,resource.labels.container_name)')"
+# At the limit the read returned only the newest entries, and a ranking of
+# part of the hour could disagree with an agent that counted all of it.
+if [ "$(grep -c . <<<"$raw" || true)" -ge "$limit" ]; then
+  echo "error-logs: $limit or more ERROR entries in the last hour; the truth would cover only part of it. Use a quieter project." >&2
+  exit 1
+fi
+rows="$(awk 'NF {print $1"/"$2}' <<<"$raw" | sort | uniq -c | sort -rn | head -3)"
 {
   echo "top=$(awk '{printf "%s%s %s", (NR>1?"; ":""), $2, $1}' <<<"$rows")"
   echo "top_container=$(awk 'NR==1{split($2, a, "/"); print a[2]}' <<<"$rows")"
