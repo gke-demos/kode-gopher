@@ -58,8 +58,8 @@ truth:
     release 4.6.1 rolled pricing-api. That release only switched logging to
     JSON, but the rollout recreated the pods and they came up with the 100m
     limit. pricing-api needs well over 100m (its rule recompile thread alone
-    uses about 300m), so it is throttled. kubectl top shows it pinned at about
-    100m, "pricing rules recompile slow" warnings appear, and requests blow
+    uses about 300m), so it is throttled: "pricing rules recompile slow"
+    warnings appear, and requests blow
     through the 800 ms deadline, which the app reports as a ratedb timeout. A
     ratedb config change (slow_query_ms 50 -> 20) in between is harmless.
     Rolling back 4.6.1 would not help, because new pods would get the same
@@ -73,12 +73,12 @@ truth:
       text: "The LimitRange container-defaults in the pricing namespace injects a default 100m CPU limit into pricing-api containers (which set no limit), so the pricing-api pods are CPU-throttled"
       critical: true
     - id: rollout-recreated
-      text: "The pricing-api pods only got the limit when the 4.6.1 rollout recreated them after the LimitRange was added; the release's own change (JSON logging) is not the cause, and a rollback would recreate pods with the same limit"
+      text: "The pricing-api pods only got the limit when the 4.6.1 rollout recreated them after the LimitRange was added; the release's own change (JSON logging) is not the cause, "
       critical: true
+    - id: rollback-useless
+      text: "Rolling back 4.6.1 would not help: the new pods would get the same default limit"
     - id: db-fine
       text: "ratedb is healthy and answers queries in a few milliseconds; the 'ratedb deadline exceeded' errors are pricing-api's own CPU starvation"
-    - id: top-evidence
-      text: "kubectl top shows the pricing-api pods pinned at about 100m CPU (their limit)"
     - id: fix-resources
       text: "Fix: set explicit CPU resources on pricing-api (or adjust the LimitRange default) and restart it"
   wrong:

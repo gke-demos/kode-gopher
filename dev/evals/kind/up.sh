@@ -100,11 +100,15 @@ kubectl -n agent-sandbox-system get deployments -o name \
   | xargs -r -I{} kubectl -n agent-sandbox-system rollout status {} --timeout=180s
 
 step "metrics-server ${MS_VERSION}"
-kubectl apply --server-side --force-conflicts -f "https://github.com/kubernetes-sigs/metrics-server/releases/download/${MS_VERSION}/components.yaml"
-if ! kubectl -n kube-system get deploy metrics-server -o jsonpath='{.spec.template.spec.containers[0].args}' | grep -q kubelet-insecure-tls; then
-  kubectl -n kube-system patch deployment metrics-server --type=json \
-    -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+# Apply the manifest with the flag already in it, so a re-run applies the
+# same spec and does not roll the Deployment twice.
+ms_manifest="$(curl -fsSL "https://github.com/kubernetes-sigs/metrics-server/releases/download/${MS_VERSION}/components.yaml" \
+  | sed -E 's/^([[:space:]]*)- --metric-resolution=(.*)$/&\n\1- --kubelet-insecure-tls/')"
+if ! grep -q -- '- --kubelet-insecure-tls$' <<<"$ms_manifest"; then
+  echo "metrics-server ${MS_VERSION}: no --metric-resolution arg to put --kubelet-insecure-tls after" >&2
+  exit 1
 fi
+kubectl apply --server-side --force-conflicts -f - <<<"$ms_manifest"
 kubectl -n kube-system rollout status deploy/metrics-server --timeout=180s
 waited=0
 until kubectl top nodes >/dev/null 2>&1; do

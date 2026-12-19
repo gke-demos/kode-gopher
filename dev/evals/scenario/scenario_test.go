@@ -56,6 +56,19 @@ func TestShippedScenarios(t *testing.T) {
 			if len(s.Truth.Wrong) == 0 {
 				t.Errorf("%s: a hard scenario needs wrong conclusions", s.ID)
 			}
+			// An interrupted run leaves its namespaces behind, and their
+			// failing pods would be noise in the next scenario. Each setup
+			// labels what it creates and first deletes anything labeled.
+			if script, err := os.ReadFile(s.Path(s.Setup.Script)); err == nil {
+				for _, want := range []string{
+					"kubectl delete namespace -l " + hardFixtureLabel,
+					`kubectl label namespace "$ns" ` + hardFixtureLabel,
+				} {
+					if !strings.Contains(string(script), want) {
+						t.Errorf("%s: %s lacks %q", s.ID, s.Setup.Script, want)
+					}
+				}
+			}
 		}
 		for _, p := range []string{s.Setup.Script, s.Setup.Verify, s.Setup.Revert} {
 			if p == "" {
@@ -180,3 +193,6 @@ func TestParseVars(t *testing.T) {
 		t.Error("want an error")
 	}
 }
+
+// hardFixtureLabel marks every namespace a hard scenario's setup creates.
+const hardFixtureLabel = "kode-eval/fixture=hard"

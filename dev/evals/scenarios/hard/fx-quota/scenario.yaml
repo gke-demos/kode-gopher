@@ -51,10 +51,10 @@ truth:
     release 2.9.0 ("per-locale price rounding"). In fx-rates' per-minute
     window lines, intl-checkout goes from about 3 requests/min (2.8.4
     refreshed a cached rate table once a minute per pod) to roughly 850
-    requests/min right after the 2.9.0 rollout, because 2.9.0 calls fx-rates
-    for every line item of every order. It now blows through the 600/min quota
-    within about the first 40 seconds of every minute, and the rest of that
-    minute's checkouts fail with 429. marketplace-sync, another fx-rates
+    requests/min (throttled ones included) right after the 2.9.0 rollout,
+    because 2.9.0 calls fx-rates for every line item of every order. It now
+    blows through the 600/min quota within the first 20 seconds or so of every
+    minute, and the rest of that minute's checkouts fail with 429. marketplace-sync, another fx-rates
     client, stays at a few requests/min and is never throttled. Fix: roll
     intl-checkout back to 2.8.4 (or restore caching of rates in 2.9.x).
     Raising the quota would only be a stopgap. The sitemap-crawler CrashLoop
@@ -65,8 +65,10 @@ truth:
       text: "intl-checkout release 2.9.0, rolled out right when the failures started, multiplied its calls to fx-rates (from a few per minute to hundreds per minute, effectively no caching)"
       critical: true
     - id: quota-unchanged
-      text: "fx-rates is correctly enforcing an unchanged 600 requests/min quota for intl-checkout; the FX team did not lower the limit (their config change only added another client)"
+      text: "fx-rates is correctly enforcing an unchanged 600 requests/min quota for intl-checkout; the FX team did not lower the limit"
       critical: true
+    - id: reload-harmless
+      text: "The fx-rates config reload only added another client (partner-portal)"
     - id: window-pattern
       text: "fx-rates' per-minute stats show intl-checkout exceeding its quota each minute, so checkouts fail with 429 for the rest of each minute"
     - id: fix-rollback

@@ -69,13 +69,17 @@ var buildRules = rules(
 // unused import among other errors failed on the others.
 func ClassifyBuild(stderr string) string {
 	diag := buildDiagnostics(stderr)
-	if rest := unusedImportRE.ReplaceAllString(diag, ""); rest != diag {
-		if kind := first(buildRules, rest, ""); kind != "" {
-			return kind
-		}
+	if rest := unusedImportRE.ReplaceAllString(diag, ""); rest != diag && hasDiagnostic(rest) {
+		return first(buildRules, rest, "other")
 	}
 	return first(buildRules, diag, "other")
 }
+
+// hasDiagnostic reports whether s holds a compiler diagnostic line
+// (file:line:col: ...), not just the package header or blank lines.
+func hasDiagnostic(s string) bool { return diagLineRE.MatchString(s) }
+
+var diagLineRE = regexp.MustCompile(`(?m)^\S+\.go:\d+(:\d+)?: `)
 
 // unusedImportRE matches a whole unused-import diagnostic line.
 var unusedImportRE = regexp.MustCompile(`(?m)^.*imported (as \w+ )?and not used.*$`)

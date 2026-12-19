@@ -46,7 +46,7 @@ truth:
     connections to kv-primary in namespace kvstore, whose kv-config sets
     maxclients 40. kv-primary also serves session-cleaner (4 connections) and
     kv-exporter (2). With 4 wishlist-api replicas that was 32 + 6 = 38 of 40.
-    A few minutes before the failures, wishlist-api was scaled from 4 to 8
+    Right before the failures, wishlist-api was scaled from 4 to 8
     replicas (kubectl scale; Deployment event "Scaled up ... from 4 to 8").
     The four new pods could share only the 2 remaining slots. kv-primary now
     sits at connected_clients=40 maxclients=40 and logs "rejected N new
@@ -60,7 +60,8 @@ truth:
     comes from replicas × pool size against maxclients. Two other changes are
     decoys: the wishlist-api 3.1.0 rollout (kv timeout 500 -> 250 ms) and the
     kv-exporter 1.63.1 rollout, which came earlier and were followed by
-    successful requests. Fix: scale wishlist-api back to 4, or lower
+    successful requests (during the 3.1.0 rollout the one surge pod briefly
+    hit the same ceiling, until an old pod went away). Fix: scale wishlist-api back to 4, or lower
     KV_POOL_SIZE, or raise maxclients on kv-primary (and then restart the
     starved pods or let them retry). The gradle-cache-node CrashLoop and the
     failed android-release-build-4471 Job in mobile-ci are unrelated.

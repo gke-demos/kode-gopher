@@ -55,9 +55,10 @@ truth:
     closing N open sessions"), and every chat session that was on them drops
     (users open and close chats all the time, so sessions are spread over all
     six gateways by then) (chat-edge: "user session ... dropped ... client
-    reconnecting"). The HPA takes a couple of minutes to scale back up to 6
-    ("New size: 4" / "New size: 6"), so the chat tier runs on 2 gateways for
-    half of each cycle, and the cycle repeats on the next run. No pod crashes
+    reconnecting"). The HPA then scales back up to 6 ("New size: 4" / "New
+    size: 6"; how long that takes depends on the metrics pipeline), so the
+    chat tier runs short of gateways for part of each cycle, and the cycle
+    repeats on the next run. No pod crashes
     or restarts; the pods are simply deleted and recreated. The chat-gateway
     1.32.0 rollout (heartbeat 2s -> 5s) shortly before caused one round of
     reconnects, but it does not recur. Fix: remove spec.replicas from the

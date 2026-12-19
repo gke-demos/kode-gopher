@@ -290,7 +290,10 @@ Apache-2.0); each `scenario.yaml` names its source case. The facts carry
 no match patterns, since a pattern can't tell a near miss from the
 answer, so the set is judge-graded and `run --set hard` requires
 `--judge-model`. Setup takes 3 to 8 minutes per scenario, because the
-fixtures space their changes out in time.
+fixtures space their changes out in time. Each setup labels the namespaces
+it creates `kode-eval/fixture=hard` and starts by deleting any namespace
+so labeled, so an interrupted run's leftovers don't become noise in the
+next scenario.
 
 | id | what makes it hard |
 |---|---|

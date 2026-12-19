@@ -449,3 +449,35 @@ func TestSecretScan(t *testing.T) {
 		t.Errorf("secretScan = %v, want %v", got, want)
 	}
 }
+
+// TestJobsOrder: runs go rep by rep, every arm once per rep, and the arm
+// that starts first rotates, so no arm always meets the oldest incident.
+func TestJobsOrder(t *testing.T) {
+	d := &namedDriver{name: "claude"}
+	e := &eval{cfg: Config{Arms: arms(d, "m1", "m2", "m3"), Reps: 3}}
+	firsts := map[string]bool{}
+	for _, id := range []string{"a", "b", "c", "d", "e"} {
+		js := e.jobs(testScenario(id))
+		if len(js) != 9 {
+			t.Fatalf("%s: %d jobs", id, len(js))
+		}
+		for i, j := range js {
+			if want := i/3 + 1; j.rep != want {
+				t.Fatalf("%s: job %d is rep %d, want %d (rep-major)", id, i, j.rep, want)
+			}
+		}
+		for r := 0; r < 3; r++ {
+			seen := map[string]bool{}
+			for _, j := range js[r*3 : r*3+3] {
+				seen[j.model] = true
+			}
+			if len(seen) != 3 {
+				t.Errorf("%s rep %d: arms %v, want each once", id, r+1, seen)
+			}
+			firsts[js[r*3].model] = true
+		}
+	}
+	if len(firsts) != 3 {
+		t.Errorf("first arms = %v; every arm should go first somewhere", firsts)
+	}
+}

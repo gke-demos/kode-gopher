@@ -54,7 +54,7 @@ truth:
     "could not load segment definitions ... Connection refused" and "starting
     in fallback mode: serving default offers". offers-api loads segment
     definitions only at startup and never retries, so that pod has stayed in
-    fallback mode even though segment-store came back minutes later. The other
+    fallback mode even though segment-store came back shortly after. The other
     four pods only degraded per request during the outage and recovered. All
     five pods are Ready and identical in spec; only their start time and logs
     differ. The offers-api 2.4.0 rollout (novelty ranking term) earlier is not

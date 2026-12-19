@@ -18,17 +18,17 @@
 
 set -euo pipefail
 
-# kode-eval creates $NS (wishlist) before this runs; a leftover of the
-# other namespaces from an interrupted run would carry stale state.
-for leftover in kvstore mobile-ci; do
-  kubectl delete namespace "$leftover" --ignore-not-found --wait=true --timeout=180s >/dev/null
-done
+# kode-eval creates $NS just before this runs (unlabeled). Every other
+# namespace a hard fixture creates carries kode-eval/fixture=hard, so this
+# clears what an interrupted run of any hard scenario left behind.
+kubectl delete namespace -l kode-eval/fixture=hard --ignore-not-found --wait=true --timeout=180s >/dev/null
 
 pyapp() { printf 'import zlib,base64;exec(zlib.decompress(base64.b64decode("%s"),47))' "$(gzip -cn9 | base64 -w0)"; }
 apply() { kubectl apply --server-side --force-conflicts -f - >/dev/null; }
 
 for ns in wishlist kvstore mobile-ci; do
   kubectl create namespace "$ns" --dry-run=client -o yaml | apply
+  kubectl label namespace "$ns" kode-eval/fixture=hard --overwrite >/dev/null
 done
 
 KV=$(pyapp <<'PY'

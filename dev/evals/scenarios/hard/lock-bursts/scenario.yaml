@@ -63,7 +63,7 @@ truth:
   objects: [CronJob/memberships/profile-store-compact, Deployment/memberships/profile-store]
   facts:
     - id: compact-cronjob
-      text: "The profile-store-compact CronJob is the cause: it now runs every 3 minutes (its schedule was recently changed from nightly to */3), and each run puts profile-store into exclusive maintenance mode for about a minute"
+      text: "The profile-store-compact CronJob is the cause: it now runs every 3 minutes (its schedule was recently changed to */3 with kubectl patch), and each run puts profile-store into exclusive maintenance mode for about a minute"
       critical: true
     - id: store-rejects
       text: "During each compaction profile-store rejects member-api's reads and writes with 503, so the account page fails in waves of about a minute and works in between"

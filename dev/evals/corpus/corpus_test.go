@@ -254,6 +254,8 @@ func TestClassifyBuild(t *testing.T) {
 		"./main.go:9:2: \"k8s.io/api/apps/v1\" imported as appsv1 and not used\n./main.go:95:35: rs.Status.UpdatedReplicas undefined (type \"k8s.io/api/apps/v1\".ReplicaSetStatus has no field or method UpdatedReplicas)": "no_field_or_method",
 		"# kode_gopher_user\n./main.go:7:2: \"os\" imported and not used\n./main.go:8:2: \"fmt\" imported and not used":                                                                                                     "unused_import",
 		`./main.go:67:4: unknown field Tail in struct literal of type "k8s.io/api/core/v1".PodLogOptions`:                                                                                                                   "no_field_or_method",
+		// The other error matches no rule: it is still what failed.
+		"./main.go:7:2: \"os\" imported and not used\n./main.go:30:1: missing return": "other",
 	} {
 		if got := ClassifyBuild(stderr); got != want {
 			t.Errorf("ClassifyBuild(%q) = %q, want %q", stderr, got, want)

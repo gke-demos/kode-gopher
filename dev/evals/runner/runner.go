@@ -277,10 +277,25 @@ type job struct {
 	id     string
 }
 
+// jobs lists a scenario's runs in start order: rep by rep, and within a
+// rep every arm once, starting at an arm that rotates with the scenario
+// and the rep. A scenario's incident ages while its runs wait for a slot
+// (events expire, Job history rolls over, "since a little while ago"
+// stops being true), so no arm may always go last.
 func (e *eval) jobs(s *scenario.Scenario) []job {
 	var out []job
-	for _, a := range e.cfg.Arms {
-		for r := 1; r <= e.cfg.Reps; r++ {
+	n := len(e.cfg.Arms)
+	if n == 0 {
+		return nil
+	}
+	seed := 0 // a string hash of the scenario ID, mod n
+	for _, c := range []byte(s.ID) {
+		seed = (seed*31 + int(c)) % n
+	}
+	for r := 1; r <= e.cfg.Reps; r++ {
+		start := (seed + r - 1) % n
+		for i := range n {
+			a := e.cfg.Arms[(start+i)%n]
 			out = append(out, job{s: s, driver: a.Driver, model: a.Model, rep: r, id: RunID(s.ID, a.Driver.Name(), a.Model, r)})
 		}
 	}
