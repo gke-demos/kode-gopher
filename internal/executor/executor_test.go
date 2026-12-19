@@ -85,6 +85,8 @@ func TestParseResult(t *testing.T) {
 		{"large but allowed", big, "ok", ""},
 		{"too large", `{"kind":"ok","value":"` + strings.Repeat("x", maxResultBytes) + `"}`, "", "over the 256 KiB limit"},
 		{"truncated JSON", big[:len(big)/2], "", "isn't valid JSON"},
+		{"not JSON", "Found 3 pods", "", "write a JSON value"},
+		{"custom envelope kind", `{"kind":"failed","message":"no pods"}`, "failed", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, msg := parseResult(tc.body)
@@ -409,5 +411,222 @@ func TestRunFallsBackToMultiHopWhenRunGoUnsupported(t *testing.T) {
 	}
 	if out.Phase != PhaseRun || out.Stdout != "fallback\n" || out.Result == nil || out.Result.Kind != "ok" || out.ResultError != "" {
 		t.Fatalf("fallback outcome: %+v", out)
+	}
+}
+
+// A full program that writes its answer to result.json as plain JSON,
+// without the {kind, value} envelope, gets an ok result with that JSON
+// as the value. It used to come back as kind "" with the data dropped
+// (objects) or as "isn't valid JSON" (arrays), flagged as an error
+// although the program exited 0: 201 calls in the triage-eval corpus.
+func TestParseResultBareJSONIsValue(t *testing.T) {
+	for _, body := range []string{
+		`{"pods":[{"name":"a","ready":true}],"total":1}`,
+		`[{"name":"a"},{"name":"b"}]`,
+		`"done"`,
+		`42`,
+		`{"apiVersion":"v1","kind":"Pod","metadata":{"name":"a"}}`,
+		`{"kind":"ok","value":1,"extra":true}`,
+		`{"kind":"ok","message":5}`,
+		`{"kind":null,"value":5}`,
+	} {
+		r, msg := parseResult(body + "\n")
+		if msg != "" || r == nil {
+			t.Errorf("parseResult(%s) = %+v, %q; want an ok result", body, r, msg)
+			continue
+		}
+		if r.Kind != "ok" || string(r.Value) != body {
+			t.Errorf("parseResult(%s) = kind %q value %s; want kind ok and the whole document as value", body, r.Kind, r.Value)
+		}
+	}
+}
+
+func TestParseResultEnvelopeStillDecoded(t *testing.T) {
+	r, msg := parseResult(`{"kind":"ok","value":{"pods":2}}`)
+	if msg != "" || r == nil || r.Kind != "ok" || string(r.Value) != `{"pods":2}` {
+		t.Fatalf("got %+v, %q; want kind ok with value {\"pods\":2}", r, msg)
+	}
+	r, msg = parseResult(`{"kind":"error","message":"forbidden"}`)
+	if msg != "" || r == nil || r.Kind != "error" || r.Message != "forbidden" || r.Value != nil {
+		t.Fatalf("got %+v, %q; want kind error", r, msg)
+	}
+}
+
+// A build that fails only on imports is repaired and built once more,
+// with a warning naming each change; it used to come straight back as
+// a build failure.
+func TestRunRetriesBuildAfterImportFix(t *testing.T) {
+	src := "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() { fmt.Println(strings.ToUpper(\"x\")) }\n"
+	var shipped []string
+	fs := &fakeSession{
+		runGoFn: func(_ context.Context, req sandbox.RunGoRequest) (*sandbox.RunGoResult, error) {
+			shipped = append(shipped, string(req.Files["main.go"]))
+			if len(shipped) == 1 {
+				return &sandbox.RunGoResult{
+					Phase:         "build",
+					ExitCode:      1,
+					Stderr:        "# kode_gopher_user\n./main.go:5:2: \"os\" imported and not used\n./main.go:8:27: undefined: strings\n",
+					BuildDuration: 300 * time.Millisecond,
+				}, nil
+			}
+			return &sandbox.RunGoResult{
+				Phase:         "run",
+				Stdout:        "X\n",
+				BuildDuration: 500 * time.Millisecond,
+				RunDuration:   20 * time.Millisecond,
+			}, nil
+		},
+	}
+	out, err := runWithSession(context.Background(), fs, Request{
+		Reset: true,
+		Files: map[string][]byte{"main.go": []byte(src), "kg_extra_imports.go": []byte("package main\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs.runGoCalls != 2 {
+		t.Fatalf("RunGo calls = %d, want 2 (the build, then the build after the fix)", fs.runGoCalls)
+	}
+	if !strings.Contains(shipped[1], `_ "os"`) || !strings.Contains(shipped[1], `import "strings"`) {
+		t.Errorf("second build's main.go wasn't fixed:\n%s", shipped[1])
+	}
+	if out.Phase != PhaseRun || out.Stdout != "X\n" {
+		t.Fatalf("outcome: %+v", out)
+	}
+	if len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], `unused import "os" made blank`) || !strings.Contains(out.Warnings[0], `added missing import "strings"`) {
+		t.Errorf("warnings = %q, want one naming both changes", out.Warnings)
+	}
+	if out.BuildDuration != 800*time.Millisecond || out.Duration != 820*time.Millisecond {
+		t.Errorf("durations: build=%s total=%s, want both attempts counted", out.BuildDuration, out.Duration)
+	}
+	if !out.Repaired {
+		t.Error("Repaired = false, want true")
+	}
+}
+
+const unusedOSSrc = "package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() { fmt.Println() }\n"
+
+func unusedOSBuildFail() *sandbox.RunGoResult {
+	return &sandbox.RunGoResult{
+		Phase:         "build",
+		ExitCode:      1,
+		Stderr:        "./main.go:5:2: \"os\" imported and not used\n",
+		BuildStdout:   markerMoved + " k8s.io/api v0.34.0 v0.35.0\n",
+		BuildDuration: 300 * time.Millisecond,
+	}
+}
+
+// When the rebuild fails too, its outcome (with the remaining errors)
+// comes back, still carrying the fix warning, the first build's own
+// warnings and both durations.
+func TestRunRetryThatFailsAgain(t *testing.T) {
+	calls := 0
+	fs := &fakeSession{runGoFn: func(context.Context, sandbox.RunGoRequest) (*sandbox.RunGoResult, error) {
+		calls++
+		if calls == 1 {
+			return unusedOSBuildFail(), nil
+		}
+		return &sandbox.RunGoResult{Phase: "build", ExitCode: 1, Stderr: "./main.go:8:2: something else\n", BuildDuration: 200 * time.Millisecond}, nil
+	}}
+	out, err := runWithSession(context.Background(), fs, Request{Reset: true, Files: map[string][]byte{"main.go": []byte(unusedOSSrc)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fs.runGoCalls != 2 || out.Phase != PhaseBuild || !strings.Contains(out.Stderr, "something else") || !out.Repaired {
+		t.Fatalf("calls=%d outcome=%+v", fs.runGoCalls, out)
+	}
+	if len(out.Warnings) != 2 || !strings.Contains(out.Warnings[0], "made blank") || !strings.Contains(out.Warnings[1], "k8s.io/api v0.34.0 -> v0.35.0") {
+		t.Errorf("warnings = %q, want the fix warning then the first build's moved-module warning", out.Warnings)
+	}
+	if out.BuildDuration != 500*time.Millisecond {
+		t.Errorf("BuildDuration = %s, want 500ms", out.BuildDuration)
+	}
+}
+
+// A rebuild that doesn't finish returns the first build's outcome, so
+// the model still sees its compiler errors; a dead session is returned
+// as an error, for the caller to reopen and rerun.
+func TestRunRetryErrors(t *testing.T) {
+	for name, tc := range map[string]struct {
+		retryErr error
+		wantErr  bool
+	}{
+		"timeout":      {retryErr: context.DeadlineExceeded},
+		"session dead": {retryErr: sandbox.ErrSessionDead, wantErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			fs := &fakeSession{runGoFn: func(context.Context, sandbox.RunGoRequest) (*sandbox.RunGoResult, error) {
+				calls++
+				if calls == 1 {
+					return unusedOSBuildFail(), nil
+				}
+				return nil, tc.retryErr
+			}}
+			out, err := runWithSession(context.Background(), fs, Request{Reset: true, Files: map[string][]byte{"main.go": []byte(unusedOSSrc)}})
+			if tc.wantErr {
+				if !errors.Is(err, tc.retryErr) {
+					t.Fatalf("err = %v, want %v", err, tc.retryErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Phase != PhaseBuild || !strings.Contains(out.Stderr, `"os" imported and not used`) || out.Repaired {
+				t.Fatalf("outcome = %+v, want the first build's", out)
+			}
+			if w := out.Warnings[len(out.Warnings)-1]; !strings.Contains(w, "didn't finish") {
+				t.Errorf("last warning = %q, want one saying the rebuild didn't finish", w)
+			}
+		})
+	}
+}
+
+// The retry also works on an older sandbox image without /run-go
+// (multi-hop: reset, build, ...).
+func TestRunRetryMultiHop(t *testing.T) {
+	builds := 0
+	fs := &fakeSession{executeFn: func(_ context.Context, req sandbox.Request) (*sandbox.Result, error) {
+		if req.Command == buildCmd {
+			builds++
+			if builds == 1 {
+				return &sandbox.Result{ExitCode: 1, Stderr: "./main.go:5:2: \"os\" imported and not used\n"}, nil
+			}
+			if !strings.Contains(string(req.Files["main.go"]), `_ "os"`) {
+				t.Errorf("second build's main.go wasn't fixed:\n%s", req.Files["main.go"])
+			}
+			return &sandbox.Result{ExitCode: 1, Stderr: "stop here\n"}, nil
+		}
+		return &sandbox.Result{}, nil
+	}}
+	out, err := runWithSession(context.Background(), fs, Request{Reset: true, Files: map[string][]byte{"main.go": []byte(unusedOSSrc)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if builds != 2 || fs.resetCalls != 2 || !out.Repaired {
+		t.Fatalf("builds=%d resets=%d repaired=%v, want 2/2/true", builds, fs.resetCalls, out.Repaired)
+	}
+}
+
+// Build failures importfix can't repair, and failures after the build,
+// run exactly once.
+func TestRunDoesNotRetryOtherFailures(t *testing.T) {
+	for name, res := range map[string]*sandbox.RunGoResult{
+		"other build error": {Phase: "build", ExitCode: 1, Stderr: "./main.go:8:2: t.B undefined (type T has no field or method B)\n"},
+		"run failure":       {Phase: "run", ExitCode: 1, Stderr: "./main.go:5:2: \"os\" imported and not used\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fs := &fakeSession{runGoFn: func(context.Context, sandbox.RunGoRequest) (*sandbox.RunGoResult, error) { return res, nil }}
+			if _, err := runWithSession(context.Background(), fs, Request{
+				Reset: true,
+				Files: map[string][]byte{"main.go": []byte("package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() { fmt.Println() }\n")},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if fs.runGoCalls != 1 {
+				t.Errorf("RunGo calls = %d, want 1", fs.runGoCalls)
+			}
+		})
 	}
 }

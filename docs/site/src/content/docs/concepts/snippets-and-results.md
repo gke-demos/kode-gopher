@@ -7,7 +7,7 @@ sidebar:
 
 ## Snippets
 
-A snippet is a file in any package except `main` that declares exactly this function:
+A snippet is a file in any package that declares exactly this function, and no `func main`:
 
 ```go
 func run(ctx context.Context) (any, error)
@@ -48,11 +48,13 @@ func run(ctx context.Context) (any, error) {
 
 ## Full programs
 
-A file in `package main` with its own `func main()` runs as is. The program owns stdout and stderr. For a structured result, it writes the same JSON shape the wrapper writes to `/app/.kode-gopher/result.json`:
+A file in `package main` with its own `func main()` runs as is. (A `package main` file with `func run` and no `func main` is a snippet.) The program owns stdout and stderr. For a structured result, it writes JSON to `/app/.kode-gopher/result.json`. Any JSON value becomes the result's `value`. To report a failure, or to be explicit, write the shape the wrapper writes:
 
 ```json
 {"kind": "ok", "value": ...}
 ```
+
+The file is read as that shape only when it's an object with a string `kind` and no keys other than `kind`, `value`, `message`, `stack` and `type`. Anything else, a Kubernetes object included, is the value.
 
 ## Several files
 
@@ -66,6 +68,18 @@ The `files` argument takes a map from path to source, instead of `code`:
 Packages in the [precompiled set](/reference/packages/) build in seconds. Any other pure-Go package works too: the build runs `go mod tidy` first, and the result reports `tidied: true`.
 
 `extra_imports` adds blank imports through a generated file. It's rarely needed, as a hint for `go mod tidy`.
+
+## Automatic fixes
+
+kode-gopher fixes three mechanical mistakes itself, and lists each change in `warnings` so the model can fix its own code:
+- A file with no `package` clause gets one: the package of the other files, or `main`.
+- When a build fails only on imports, kode-gopher fixes them and builds again:
+  - An import the compiler reports as unused becomes a blank import (`_ "os"`). That compiles, and it keeps any side effect the package has when it's loaded.
+  - An undefined package name used as `name.Something` gets its import, if the name is a well-known one (`fmt`, `strings`, `json`, `corev1`, `metav1`, `appsv1` and the like).
+
+  If the build has any other error, kode-gopher changes nothing and returns the compiler's output as is.
+
+The changes keep every line where it was, so line numbers in any remaining compiler errors still match the code the model sent. The second build is counted in `build_ms`, and `repaired` is `true` whenever kode-gopher changed the code.
 
 ## Results
 
@@ -91,7 +105,7 @@ The `result.kind` is one of:
 | `panic` | `run` panicked | `message`, `stack` |
 | `marshal_error` | the value couldn't be encoded as JSON (a channel or a func, for example) | `message`, `type` |
 
-A result can be up to 256 KiB of JSON. A larger one is dropped, and so is a `result.json` that isn't valid JSON. In both cases `warnings` says why, so return less data: filter, summarize, or page through it in the program, project responses into small structs or slices rather than returning raw `*pb` structs or full Kubernetes list objects (whose `metadata.managedFields` and `last-applied-configuration` annotations quickly fill 256 KiB), or stash raw datasets under `/app/persist` for follow-up calls in the same [session](/concepts/sessions/). stdout and stderr are different: each is cut to its first and last 8 KiB, so the model sees the start and the end of long output.
+A result can be up to 256 KiB of JSON. A larger one is dropped, and so is a `result.json` that isn't JSON at all. In both cases `warnings` says why, so return less data: filter, summarize, or page through it in the program, project responses into small structs or slices rather than returning raw `*pb` structs or full Kubernetes list objects (whose `metadata.managedFields` and `last-applied-configuration` annotations quickly fill 256 KiB), or stash raw datasets under `/app/persist` for follow-up calls in the same [session](/concepts/sessions/). stdout and stderr are different: each is cut to its first and last 8 KiB, so the model sees the start and the end of long output.
 
 The MCP response is flagged as an error (`isError`) when the build failed, the program exited non-zero, the result kind isn't `ok`, or the result was dropped. The model can tell what to fix from `phase` and `kind`: compile errors mean changing the code, and `error` results usually mean a permission or API problem.
 

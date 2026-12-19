@@ -31,10 +31,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/gke-demos/kode-gopher/internal/importfix"
 	"github.com/gke-demos/kode-gopher/internal/sandbox"
 )
 
@@ -80,8 +82,13 @@ type Outcome struct {
 	// Attachments are validated image files written under
 	// /app/.kode-gopher/attachments/ during the run.
 	Attachments []Attachment
-	// BuildDuration is the build phase alone (including any tidy).
+	// BuildDuration is the build phase alone (including any tidy), over
+	// both builds when importfix forced a second one.
 	BuildDuration time.Duration
+	// Repaired reports that the first build failed only on imports and
+	// this outcome is from the build after importfix repaired them; the
+	// first of Warnings says what changed.
+	Repaired bool
 }
 
 // Request is the input to Run.
@@ -212,7 +219,55 @@ func Run(ctx context.Context, sess *sandbox.Session, req Request) (*Outcome, err
 	return runWithSession(ctx, sess, req)
 }
 
+// runWithSession runs req once and, if the build failed on imports
+// that importfix can repair (unused ones, or a missing well-known
+// one), repairs the files and runs once more. Only a build failure is
+// retried: the program never ran, so nothing runs twice. The retry's
+// outcome carries a warning listing every change, so the model learns
+// its code was rewritten.
 func runWithSession(ctx context.Context, sess sessionRunner, req Request) (*Outcome, error) {
+	first, err := runOnce(ctx, sess, req)
+	if err != nil || first.Phase != PhaseBuild || first.ExitCode == 0 {
+		return first, err
+	}
+	fixed, notes := importfix.Fix(req.Files, first.Stderr)
+	if fixed == nil {
+		return first, nil
+	}
+	retry := req
+	retry.Files = fixed
+	out, err := runOnce(ctx, sess, retry)
+	if err != nil {
+		// A dead session goes back to the caller, which reopens one
+		// and runs the whole request again. Anything else (a timeout,
+		// say) shouldn't hide the compiler errors the model can act on.
+		if errors.Is(err, sandbox.ErrSessionDead) {
+			return nil, err
+		}
+		first.Warnings = append(first.Warnings, fmt.Sprintf("kode-gopher fixed the imports (%s) and built again, but that build didn't finish: %v", strings.Join(notes, "; "), err))
+		return first, nil
+	}
+	warnings := []string{importFixWarning(notes)}
+	for _, w := range first.Warnings {
+		if !slices.Contains(out.Warnings, w) {
+			warnings = append(warnings, w)
+		}
+	}
+	out.Warnings = append(warnings, out.Warnings...)
+	out.Duration += first.Duration
+	out.BuildDuration += first.BuildDuration
+	out.Tidied = out.Tidied || first.Tidied
+	out.Repaired = true
+	return out, nil
+}
+
+// importFixWarning tells the model what importfix changed.
+func importFixWarning(notes []string) string {
+	return "the build failed only on imports, so kode-gopher fixed them and built again (line numbers are unchanged): " +
+		strings.Join(notes, "; ") + ". Fix the imports in your source too."
+}
+
+func runOnce(ctx context.Context, sess sessionRunner, req Request) (*Outcome, error) {
 	timeout := req.Timeout
 	if timeout == 0 {
 		timeout = 90 * time.Second
@@ -417,6 +472,13 @@ func oversizeResultMsg(bytesLen int64) string {
 // parseResult decodes result.json's contents. An empty file means no
 // result (a full program that didn't write one). Otherwise a result
 // that can't be used comes back as a reason, never silently dropped.
+//
+// The file holds either the wrapper's envelope ({"kind": "ok",
+// "value": ...} and the other kinds) or, from a full program, any
+// other JSON value, which becomes the value of an ok result. A full
+// program that marshals its answer straight into result.json is doing
+// what the prompt asks ("write JSON to result.json"), so it isn't an
+// error.
 func parseResult(body string) (*Result, string) {
 	body = strings.TrimSpace(body)
 	if body == "" {
@@ -425,11 +487,44 @@ func parseResult(body string) (*Result, string) {
 	if len(body) > maxResultBytes {
 		return nil, oversizeResultMsg(int64(len(body)))
 	}
-	var r Result
-	if err := json.Unmarshal([]byte(body), &r); err != nil {
-		return nil, fmt.Sprintf("%s isn't valid JSON (%v); a full program must write {\"kind\": \"ok\", \"value\": ...}", resultPath, err)
+	var raw json.RawMessage
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		return nil, fmt.Sprintf("%s isn't valid JSON (%v); write a JSON value (it becomes result.value), or {\"kind\": \"ok\", \"value\": ...}", resultPath, err)
 	}
-	return &r, ""
+	if r, ok := envelope(raw); ok {
+		return r, ""
+	}
+	return &Result{Kind: "ok", Value: raw}, ""
+}
+
+// envelopeKeys are the fields of the result envelope.
+var envelopeKeys = map[string]bool{"kind": true, "value": true, "message": true, "stack": true, "type": true}
+
+// envelope decodes raw as a result envelope: a JSON object with a
+// string "kind" and no keys outside envelopeKeys. Anything else, such
+// as a Kubernetes object (its "kind" comes with "apiVersion" and
+// "metadata"), isn't an envelope.
+func envelope(raw json.RawMessage) (*Result, bool) {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return nil, false
+	}
+	var kind string
+	// A JSON null unmarshals into a string without error; require a
+	// real string.
+	if k, ok := fields["kind"]; !ok || len(k) == 0 || k[0] != '"' || json.Unmarshal(k, &kind) != nil {
+		return nil, false
+	}
+	for k := range fields {
+		if !envelopeKeys[k] {
+			return nil, false
+		}
+	}
+	var r Result
+	if json.Unmarshal(raw, &r) != nil {
+		return nil, false
+	}
+	return &r, true
 }
 
 // parseBuildStdout strips buildCmd's marker lines from the build

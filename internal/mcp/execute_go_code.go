@@ -41,7 +41,7 @@ import (
 // Callers set EXACTLY ONE of Code (single-file snippet) or Files
 // (multi-file snippet with optional helper subpackages).
 type ExecuteGoCodeArgs struct {
-	Code         string            `json:"code,omitempty" jsonschema:"Single-file Go source to ship into the sandbox. EITHER a snippet declaring 'func run(ctx context.Context) (any, error)' (the value run returns is JSON-marshaled and surfaced as result.value; the wrapper provides func main()), OR a complete 'package main' program (your code owns stdout/stderr; if you want a structured result write it to /app/.kode-gopher/result.json yourself). Mutually exclusive with 'files'."`
+	Code         string            `json:"code,omitempty" jsonschema:"Single-file Go source to ship into the sandbox. EITHER a snippet declaring 'func run(ctx context.Context) (any, error)' and no func main, in any package (the value run returns is JSON-marshaled and surfaced as result.value; the wrapper provides func main()), OR a complete 'package main' program with func main (your code owns stdout/stderr; if you want a structured result write JSON to /app/.kode-gopher/result.json yourself). Mutually exclusive with 'files'."`
 	Files        map[string]string `json:"files,omitempty" jsonschema:"Multi-file Go source. Keys are paths relative to /app (e.g. 'main.go', 'util.go', 'helper/mypkg.go'). Root files (no '/' in key) must share a package name; wrapped mode requires exactly one root file with 'func run(ctx context.Context) (any, error)'. Subdirectory files pass through unchanged as separate packages. Paths under 'persist' and '.kode-gopher' are reserved (read/write /app/persist from Go code at runtime). If a key equals 'go.mod' the executor uses your version pins instead of the prewarm lockfile — you own version selection (and any recompile cost) in that case. Mutually exclusive with 'code'."`
 	ExtraImports []string          `json:"extra_imports,omitempty" jsonschema:"Optional list of import paths to add via a generated blank-import companion file. Use to nudge go mod tidy when you know your snippet needs a package the prewarmed image has cached but you haven't declared the import in source yet."`
 	ReadOnly     bool              `json:"read_only,omitempty" jsonschema:"Optional: restrict this run's Google Cloud credentials to read-only OAuth scopes (cloud-platform.read-only, devstorage.read_only, bigquery.readonly, logging.read, monitoring.read, trace.readonly). Supported for --credentials=service, service-account or workload-identity-federation --credentials=access-token, and --read-only OAuth deployments; fails closed rather than forwarding full-scope credentials when the configured credential mode cannot restrict scopes."`
@@ -57,10 +57,11 @@ type ExecuteGoCodeOutput struct {
 	DurationMS  int64            `json:"duration_ms" jsonschema:"Build plus run time in the sandbox, in milliseconds."`
 	BuildMS     int64            `json:"build_ms" jsonschema:"Build time alone, in milliseconds."`
 	Tidied      bool             `json:"tidied" jsonschema:"True when the build ran go mod tidy because the code imports a package outside the prewarmed lockfile (slower)."`
-	Warnings    []string         `json:"warnings,omitempty" jsonschema:"Notes for the caller: go mod tidy moved modules off the prewarmed versions (slow recompiles), why the result is missing (too large, not valid JSON, or it couldn't be fetched), or why an entry in /app/.kode-gopher/attachments/ was skipped."`
+	Repaired    bool             `json:"repaired,omitempty" jsonschema:"True when kode-gopher changed your source before the build that this result reports (a package clause it added, or imports it fixed after a build that failed only on imports); warnings say what changed."`
+	Warnings    []string         `json:"warnings,omitempty" jsonschema:"Notes for the caller: how kode-gopher changed your source before building (a package clause it added; after a build that failed only on imports, the unused imports it made blank and the well-known imports it added before building again), go mod tidy moved modules off the prewarmed versions (slow recompiles), why the result is missing (too large, not valid JSON, or it couldn't be fetched), or why an entry in /app/.kode-gopher/attachments/ was skipped."`
 	Stdout      string           `json:"stdout,omitempty" jsonschema:"Standard output of the phase that ran last. Long output keeps its first and last 8 KiB, with the middle elided."`
 	Stderr      string           `json:"stderr,omitempty" jsonschema:"Standard error of the phase that ran last. Long output keeps its first and last 8 KiB, with the middle elided."`
-	Result      *Result          `json:"result,omitempty" jsonschema:"The structured result, when the program wrote one: a snippet's wrapper writes it when run returns or panics; a full program only if it wrote /app/.kode-gopher/result.json. Absent if the process exited or was killed first (os.Exit, log.Fatal, a timeout), or if the result was dropped (see warnings)."`
+	Result      *Result          `json:"result,omitempty" jsonschema:"The structured result, when the program wrote one: a snippet's wrapper writes it when run returns or panics; a full program only if it wrote /app/.kode-gopher/result.json (either {\"kind\": \"ok\", \"value\": ...} or any other JSON value, which becomes value). Absent if the process exited or was killed first (os.Exit, log.Fatal, a timeout), or if the result was dropped (see warnings)."`
 	Attachments []AttachmentMeta `json:"attachments,omitempty" jsonschema:"Metadata for validated image files written under /app/.kode-gopher/attachments/ (PNG, JPEG, or WebP; up to 8 images and 2 MiB total). Raw image bytes are returned as MCP ImageContent blocks alongside this structured output."`
 }
 
@@ -145,6 +146,12 @@ func (s *Server) handleExecuteGoCode(ctx context.Context, req *sdk.CallToolReque
 		return s.failExec(ctx, start, stage, mode, args, inputFiles, err, msg), nil, nil
 	}
 
+	// Normalize's source fixes (a package clause it added) come first,
+	// ahead of the executor's own warnings.
+	if len(norm.Fixes) > 0 {
+		outcome.Warnings = append(append([]string(nil), norm.Fixes...), outcome.Warnings...)
+		outcome.Repaired = true
+	}
 	res, out := s.finishExec(ctx, start, args, inputFiles, mode, outcome)
 	return res, out, nil
 }
@@ -318,6 +325,7 @@ func outcomeToToolResult(outcome *executor.Outcome, mode string) (*sdk.CallToolR
 		DurationMS:  outcome.Duration.Milliseconds(),
 		BuildMS:     outcome.BuildDuration.Milliseconds(),
 		Tidied:      outcome.Tidied,
+		Repaired:    outcome.Repaired,
 		Warnings:    outcome.Warnings,
 		Stdout:      outcome.Stdout,
 		Stderr:      outcome.Stderr,

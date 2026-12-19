@@ -17,6 +17,9 @@ limitations under the License.
 package normalize_test
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -355,4 +358,189 @@ func keys(m map[string][]byte) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// A `package main` file with `func run` and no `func main` is a
+// snippet: the wrapper supplies main. It used to be rejected as a
+// verbatim program without main (1,244 calls in the 12,498-call
+// triage-eval corpus).
+func TestNormalize_PackageMainWithRunIsWrapped(t *testing.T) {
+	src := []byte(`package main
+
+import "context"
+
+func run(ctx context.Context) (any, error) { return 42, nil }
+`)
+	got, err := normalize.Normalize(single(src), normalize.Options{})
+	if err != nil {
+		t.Fatalf("Normalize: %v", err)
+	}
+	if got.Mode != normalize.ModeWrapped {
+		t.Errorf("Mode = %s, want wrapped", got.Mode)
+	}
+	if _, ok := got.Files[wrapper.Filename]; !ok {
+		t.Errorf("wrapped mode must ship %s; got keys %v", wrapper.Filename, keys(got.Files))
+	}
+	if string(got.Files["main.go"]) != string(src) {
+		t.Errorf("main.go should ship byte for byte (it's already package main)\n got: %q\nwant: %q", got.Files["main.go"], src)
+	}
+	if len(got.Fixes) != 0 {
+		t.Errorf("Fixes = %q, want none", got.Fixes)
+	}
+}
+
+func TestNormalize_PackageMainWithoutMainOrRunRejected(t *testing.T) {
+	src := []byte("package main\n\nfunc helper() {}\n")
+	_, err := normalize.Normalize(single(src), normalize.Options{})
+	if err == nil {
+		t.Fatal("expected an error, got nil")
+	}
+	for _, want := range []string{"func main", "func run(ctx context.Context) (any, error)"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q should mention %q", err, want)
+		}
+	}
+}
+
+// A run the wrapper can't call fails in normalize with a message about
+// the user's file, not as a compile error inside kg_wrapper.go.
+func TestNormalize_RunSignatureMismatchRejected(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"no results", "package snippet\nimport \"context\"\nfunc run(ctx context.Context) {}\n", "takes 1 parameter(s) and returns 0 result(s)"},
+		{"error only", "package snippet\nimport \"context\"\nfunc run(ctx context.Context) error { return nil }\n", "returns 1 result(s)"},
+		{"no ctx", "package snippet\nfunc run() (any, error) { return nil, nil }\n", "takes 0 parameter(s)"},
+		{"two params", "package main\nimport \"context\"\nfunc run(ctx context.Context, ns string) (any, error) { return nil, nil }\n", "takes 2 parameter(s)"},
+		{"grouped params", "package main\nfunc run(a, b int) (any, error) { return nil, nil }\n", "takes 2 parameter(s)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := normalize.Normalize(single([]byte(tc.src)), normalize.Options{})
+			if err == nil {
+				t.Fatal("expected an error, got nil")
+			}
+			for _, want := range []string{"main.go", tc.want, "func run(ctx context.Context) (any, error)"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q should mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// Shapes the wrapper's `value, err := run(ctx)` compiles with stay
+// accepted: only the parameter and result counts are checked.
+func TestNormalize_RunSignatureVariantsAccepted(t *testing.T) {
+	for _, src := range []string{
+		"package snippet\nimport \"context\"\nfunc run(ctx context.Context) (result any, err error) { return nil, nil }\n",
+		"package snippet\nimport \"context\"\nfunc run(ctx context.Context) ([]string, error) { return nil, nil }\n",
+		"package snippet\nimport \"context\"\nfunc run(_ context.Context) (interface{}, error) { return nil, nil }\n",
+		"package snippet\nimport \"context\"\nfunc run(ctx context.Context, opts ...string) (any, error) { return nil, nil }\n",
+		"package snippet\nimport \"context\"\nfunc run(ctxs ...context.Context) (any, error) { return nil, nil }\n",
+	} {
+		if _, err := normalize.Normalize(single([]byte(src)), normalize.Options{}); err != nil {
+			t.Errorf("Normalize(%q): %v", src, err)
+		}
+	}
+}
+
+// A snippet with no package clause gets one on the line of its first
+// declaration, so compiler line numbers still match what the model
+// wrote. It used to fail to parse (414 calls in the corpus).
+func TestNormalize_MissingPackageClauseAdded(t *testing.T) {
+	src := "// Lists pods.\nimport (\n\t\"context\"\n)\n\nfunc run(ctx context.Context) (any, error) {\n\treturn nil, nil\n}\n"
+	got, err := normalize.Normalize(single([]byte(src)), normalize.Options{})
+	if err != nil {
+		t.Fatalf("Normalize: %v", err)
+	}
+	if got.Mode != normalize.ModeWrapped {
+		t.Errorf("Mode = %s, want wrapped", got.Mode)
+	}
+	want := "// Lists pods.\npackage main; import (\n\t\"context\"\n)\n\nfunc run(ctx context.Context) (any, error) {\n\treturn nil, nil\n}\n"
+	if string(got.Files["main.go"]) != want {
+		t.Errorf("main.go\n got: %q\nwant: %q", got.Files["main.go"], want)
+	}
+	if len(got.Fixes) != 1 || !strings.Contains(got.Fixes[0], "main.go") || !strings.Contains(got.Fixes[0], "package main") || !strings.Contains(got.Fixes[0], "line 2") {
+		t.Errorf("Fixes = %q, want one note naming main.go, `package main` and line 2", got.Fixes)
+	}
+}
+
+func TestNormalize_MissingPackageClauseFullProgram(t *testing.T) {
+	src := "import \"fmt\"\n\nfunc main() { fmt.Println(1) }\n"
+	got, err := normalize.Normalize(single([]byte(src)), normalize.Options{})
+	if err != nil {
+		t.Fatalf("Normalize: %v", err)
+	}
+	if got.Mode != normalize.ModeVerbatim {
+		t.Errorf("Mode = %s, want verbatim", got.Mode)
+	}
+	if !strings.HasPrefix(string(got.Files["main.go"]), "package main; import \"fmt\"\n") {
+		t.Errorf("main.go = %q", got.Files["main.go"])
+	}
+}
+
+// In a multi-file call, the missing clause takes the other root files'
+// package name; if they disagree there's no unambiguous name, and the
+// file is left to fail as before.
+func TestNormalize_MissingPackageClauseMultiFile(t *testing.T) {
+	files := map[string][]byte{
+		"main.go":   []byte("package snippet\nimport \"context\"\nfunc run(ctx context.Context) (any, error) { return helper(), nil }\n"),
+		"helper.go": []byte("func helper() int { return 1 }\n"),
+	}
+	got, err := normalize.Normalize(files, normalize.Options{})
+	if err != nil {
+		t.Fatalf("Normalize: %v", err)
+	}
+	if got.Mode != normalize.ModeWrapped || len(got.Fixes) != 1 || !strings.Contains(got.Fixes[0], "package snippet") {
+		t.Errorf("Mode = %s, Fixes = %q; want wrapped and one `package snippet` fix", got.Mode, got.Fixes)
+	}
+
+	files["other.go"] = []byte("package other\n")
+	if _, err := normalize.Normalize(files, normalize.Options{}); err == nil {
+		t.Error("disagreeing package names: expected an error, got nil")
+	}
+}
+
+// The new shapes compile together with the real wrapper: the
+// package-main snippet and the snippet that had no package clause.
+func TestNormalize_AutoWrappedOutputBuilds(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not on PATH")
+	}
+	for name, src := range map[string]string{
+		"package-main": "package main\n\nimport \"context\"\n\nfunc run(ctx context.Context) (any, error) { return 42, nil }\n",
+		"no-package":   "import \"context\"\n\nfunc run(ctx context.Context) (any, error) { return 42, nil }\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := normalize.Normalize(single([]byte(src)), normalize.Options{})
+			if err != nil {
+				t.Fatalf("Normalize: %v", err)
+			}
+			dir := t.TempDir()
+			got.Files["go.mod"] = []byte("module kode_gopher_user\n\ngo 1.26\n")
+			for k, v := range got.Files {
+				if err := os.WriteFile(filepath.Join(dir, k), v, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("go", "build", "-o", filepath.Join(dir, "run"), ".")
+			cmd.Dir = dir
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("go build: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// Wrapped mode renames the package in place: blank lines, comments and
+// layout survive, so compiler line numbers match the caller's source.
+// It used to reprint the file with go/printer, which collapsed blank
+// lines and moved later code up.
+func TestNormalize_WrappedKeepsLayout(t *testing.T) {
+	src := "package snippet\nimport \"context\"\n\n\n\nfunc run(ctx context.Context) (any, error) {   return 1, nil }\n"
+	got, err := normalize.Normalize(single([]byte(src)), normalize.Options{})
+	if err != nil {
+		t.Fatalf("Normalize: %v", err)
+	}
+	if want := strings.Replace(src, "package snippet", "package main", 1); string(got.Files["main.go"]) != want {
+		t.Errorf("main.go\n got: %q\nwant: %q", got.Files["main.go"], want)
+	}
 }
