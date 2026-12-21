@@ -36,6 +36,7 @@ What the presubmits check:
 | `internal/prompts/` regenerated (`make prompts`) | `prompts.sh` |
 | GKE overlay pins the current sandbox image (`make sandbox-pin`) | `sandbox-pin.sh` |
 | `dev/release/notes.sh` extracts release notes from `CHANGELOG.md` | `release-notes.sh` |
+| `scripts/deploy-gke-server.sh --dry-run` renders the Secret Manager versions asked for (fake `kubectl` and `gcloud`) | `deploy-script.sh` |
 | README and docs site carry no drift-prone counts or version pins (`dev/tools/docs-lint`) | `docs-lint.sh` |
 | no agent attribution | `agent-attribution.sh` |
 | govulncheck: the root module (reachable code), and `internal/prewarm`, the sandbox image's dependencies (any imported package) | `vuln.sh` |
