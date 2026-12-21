@@ -333,7 +333,7 @@ The router's deny-all ingress policy (the earlier proposal) lands here too. The 
 | File | What |
 |---|---|
 | `rbac.yaml` | KSA `kode-gopher`; Role and RoleBinding for claims and sandboxes in `codemode` |
-| `deployment.yaml` | Service and Deployment: one replica, `Recreate`, image `ghcr.io/gke-demos/kode-gopher/server`, `--auth=static` with the token from Secret `kode-gopher-token` |
+| `deployment.yaml` | Service and Deployment: one replica, `RollingUpdate` with `maxUnavailable: 0`, image `ghcr.io/gke-demos/kode-gopher/server`, `--auth=static` with the token from Secret `kode-gopher-token` |
 | `gateway.yaml` | Gateway (`gke-l7-global-external-managed`, HTTPS only, static IP `kode-gopher-ip`, pre-shared cert `kode-gopher-cert`), HTTPRoute, HealthCheckPolicy (`/healthz`), GCPBackendPolicy |
 | `networkpolicy.yaml` | kode-gopher's ingress and egress |
 
@@ -347,7 +347,7 @@ What the script does that the overlay can't:
 
 Decisions made while building:
 - **Kubernetes Secrets (`SECRET_STORE=k8s`) or direct Secret Manager startup (`SECRET_STORE=secret-manager`).** v1 started with Kubernetes Secrets to avoid requiring the Secrets Store CSI driver add-on. Issue #85 added direct `sm://` resolution in `internal/secretmgr` over the Secret Manager REST API using kode-gopher's own Workload Identity (`roles/secretmanager.secretAccessor` granted per secret, no CSI add-on and no secret copies in Kubernetes `etcd`), with resolved numeric version IDs (`versions/<N>`) pinned in the Deployment args for atomic rollbacks.
-- **One replica.** Sessions and the OAuth replay cache are in memory. `Recreate` avoids two pods splitting them during a rollout.
+- **One replica.** Sessions and the OAuth replay cache are in memory. Rollouts use `RollingUpdate` with `maxUnavailable: 0` and `minReadySeconds: 30`, so a new pod that fails to start never replaces the running one. The two pods overlap for about 30 s, which splits sessions and the replay cache for that long. This replaced `Recreate` on 2026-12-21; see [`decisions.md`](./decisions.md).
 - **Backend timeout of 900 s.** The load balancer's 30 s default would cut off longer `execute_go_code` calls and the standalone SSE stream, and a token refresh or sign-in that waits out a nearly spent vault token (up to 93 s; any front end needs at least 2 minutes, see Vault renewal).
 - **Selectors use `component: server`** as well as `app: kode-gopher`. `app: kode-gopher` is what the sandbox policy admits, so other kode-gopher pods (test pods, `exec` jobs) carry it too and mustn't become Service endpoints.
 - **kode-gopher's egress:**

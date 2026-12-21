@@ -15,10 +15,16 @@
 # The kode-gopher MCP server (server/Dockerfile), behind the Gateway in
 # gateway.yaml.
 #
-# One replica, replaced with Recreate: MCP sessions (each with its own
-# sandbox) and the OAuth replay cache live in memory, so two pods would
-# split them. A client whose pod goes away re-initializes; the claims
-# it held expire within --claim-lease.
+# One replica: MCP sessions (each with its own sandbox) and the OAuth
+# replay cache live in memory, so two pods would split them. A client
+# whose pod goes away re-initializes; the claims it held expire within
+# --claim-lease.
+#
+# Rolled with RollingUpdate, maxUnavailable 0: the old pod keeps
+# serving until the new one has been Ready for minReadySeconds, so a
+# new pod that can't start (bad flags, an unreadable secret) stalls the
+# rollout instead of taking the server down. The two pods overlap for
+# about minReadySeconds; see docs/decisions.md (2026-12-21).
 #
 # This is --auth=static: one operator-issued bearer token, from the
 # Secret kode-gopher-token (key `token`, 32+ characters), and snippets
@@ -50,8 +56,14 @@ metadata:
     app: kode-gopher
 spec:
   replicas: 1
+  # Long enough for the load balancer's health check to pass on the new
+  # pod before the old one is stopped (about 30 s observed).
+  minReadySeconds: 30
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   selector:
     matchLabels:
       app: kode-gopher
