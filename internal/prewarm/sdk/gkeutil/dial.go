@@ -20,6 +20,10 @@ limitations under the License.
 //   - DialClientset / DialRESTConfig: build a client-go Clientset against
 //     a GKE cluster's control-plane DNS endpoint using Application Default
 //     Credentials.
+//   - Workload: the evidence for one Deployment, StatefulSet or DaemonSet
+//     in one bounded, secret-safe value: spec, effective resources,
+//     revisions and what changed, replica writers, HPA, pods with log
+//     lines, events, Services, and observations to check first.
 //   - ScrubPodList / ScrubPod / ScrubNode / ScrubObject: strip managedFields,
 //     applied-configuration snapshots, and credential values so Kubernetes
 //     payloads stay secret-safe and well under the 256 KiB result cap.

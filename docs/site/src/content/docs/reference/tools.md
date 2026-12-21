@@ -36,6 +36,7 @@ Build and run Go code in a sandboxed Kubernetes pod (gVisor-isolated on GKE, run
   k8s.io/client-go/tools/watch
 
 Helpers in github.com/gke-demos/kode-gopher/sdk/gkeutil (go doc via lookup_package_docs); prefer them to hand-rolled code:
+- b, err := gkeutil.Workload(ctx, cs, ns, "Deployment", name) (cs a kubernetes.Interface; "StatefulSet", "DaemonSet" too): the evidence for one workload in one call: spec, effective resources (declared or LimitRange default), revisions with what changed, writers of spec.replicas, HPA, pods with first and recent log lines, events, Services, CronJobs tied to it, and Observations to check first. Call it on the workloads in the incident's path, one or two per call (each bundle is up to 48 KiB), and return the bundles.
 - gkeutil.ScrubPodList(podList, onlyAbnormal) returns []PodSummary: phase, node, ready n/m, restarts, main reason (CrashLoopBackOff, Unschedulable, ...), each container's image and current state. For other spec fields, labels, owners or a waiting container's previous exit, read the Pod (pod.Status.ContainerStatuses[i].LastTerminationState.Terminated; nil-check it).
 - m, err := gkeutil.ScrubObject(obj): one object without managedFields or last-applied annotations, secret values redacted.
 - gkeutil.ClusterLogs([]string{string(raw)}, maxTemplates): counted <*> templates, most severe first, from raw, err := cs.CoreV1().Pods(ns).GetLogs(podName, &corev1.PodLogOptions{TailLines: &n}).DoRaw(ctx), n an int64 (Previous: true for the last crashed run).

@@ -77,7 +77,8 @@ func NewDrainer() *Drainer {
 func ClusterLogs(lines []string, maxTemplates int) []LogCluster {
 	d := NewDrainer()
 	for _, raw := range lines {
-		for _, line := range strings.Split(raw, "\n") {
+		// Mask before splitting: a PEM block spans lines.
+		for _, line := range strings.Split(maskInlineSecrets(raw), "\n") {
 			d.Add("", time.Time{}, line)
 		}
 	}
@@ -87,7 +88,9 @@ func ClusterLogs(lines []string, maxTemplates int) []LogCluster {
 // Add inserts one log line from optional source (e.g. pod name) and optional
 // timestamp ts into the parse tree.
 func (d *Drainer) Add(source string, ts time.Time, line string) {
-	line = strings.TrimSpace(line)
+	// Mask before tokenizing, so templates carry no credential flags or
+	// URL passwords (the sample was always masked).
+	line = maskInlineSecrets(strings.TrimSpace(line))
 	if line == "" {
 		return
 	}
