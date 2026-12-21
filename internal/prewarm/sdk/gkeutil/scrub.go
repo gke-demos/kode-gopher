@@ -34,6 +34,21 @@ var (
 	reInlineFlag  = regexp.MustCompile(`(?i)(--?(?:[a-z0-9-]+-)?(?:password|passwd|pwd|passphrase|secret|token|api-key|apikey|client-secret|private-key|requirepass)=)(\S+)`)
 	reBareFlag    = regexp.MustCompile(`(?i)^--?(?:[a-z0-9-]+-)?(?:password|passwd|pwd|passphrase|secret|token|api-key|apikey|client-secret|private-key|requirepass)$`)
 	rePEMBlock    = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	// A block cut by a log window: BEGIN with no END runs to the end,
+	// END with no BEGIN starts at the beginning.
+	rePEMHead = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*$`)
+	rePEMTail = regexp.MustCompile(`(?s)^.*-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	// A space-separated credential flag inside one string:
+	// "exec app --db-password X".
+	reSpaceFlag = regexp.MustCompile(`(?i)(--?(?:[a-z0-9-]+-)?(?:password|passwd|pwd|passphrase|secret|token|api-key|apikey|client-secret|private-key|requirepass)\s+)([^\s-]\S*)`)
+	// key=value, key: value and "key":"value" where the key names a
+	// credential: DB_PASSWORD=x, password: x, {"apiKey":"x"}.
+	reKeyValue = regexp.MustCompile(`(?i)((?:^|[^a-z0-9])[a-z0-9_.-]*(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization)[a-z0-9_.-]*"?\s*[:=]\s*"?)([^\s",;&}]+)`)
+	// Authorization schemes: "Bearer x", "Basic x".
+	reAuthScheme = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}`)
+	// user:password@host without a scheme (Go MySQL DSNs, Redis URLs
+	// with the scheme cut off).
+	reDSNUserinfo = regexp.MustCompile(`\b([A-Za-z0-9._-]+):([^@\s/:]+)@([A-Za-z0-9.(\[-][A-Za-z0-9._-]*)`)
 )
 
 // PodSummary is a compact, secret-safe projection of a Pod suitable for
@@ -534,9 +549,25 @@ func maskInlineSecrets(s string) string {
 		return s
 	}
 	s = rePEMBlock.ReplaceAllString(s, Redacted)
+	s = rePEMHead.ReplaceAllString(s, Redacted)
+	s = rePEMTail.ReplaceAllString(s, Redacted)
 	s = reURLUserinfo.ReplaceAllString(s, "${1}:"+Redacted+"@")
+	s = reDSNUserinfo.ReplaceAllStringFunc(s, maskDSNUserinfo)
 	s = reInlineFlag.ReplaceAllString(s, "${1}"+Redacted)
+	s = reSpaceFlag.ReplaceAllString(s, "${1}"+Redacted)
+	s = reAuthScheme.ReplaceAllString(s, "${1} "+Redacted)
+	s = reKeyValue.ReplaceAllString(s, "${1}"+Redacted)
 	return s
+}
+
+// maskDSNUserinfo masks the password of a user:password@host match,
+// leaving image references (name:tag@sha256:...) alone.
+func maskDSNUserinfo(m string) string {
+	sub := reDSNUserinfo.FindStringSubmatch(m)
+	if sub == nil || strings.HasPrefix(sub[3], "sha256") || strings.HasPrefix(sub[3], "sha512") {
+		return m
+	}
+	return sub[1] + ":" + Redacted + "@" + sub[3]
 }
 
 func stripAppliedAnnotations(ann map[string]string) map[string]string {

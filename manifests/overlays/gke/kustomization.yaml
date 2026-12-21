@@ -55,7 +55,7 @@ patches:
     patch: |-
       - op: replace
         path: /spec/podTemplate/spec/containers/0/image
-        value: ghcr.io/gke-demos/kode-gopher/sandbox:p-416e4650c28d
+        value: ghcr.io/gke-demos/kode-gopher/sandbox:p-846c396ea47c
       - op: replace
         path: /spec/podTemplate/spec/containers/0/imagePullPolicy
         value: IfNotPresent
