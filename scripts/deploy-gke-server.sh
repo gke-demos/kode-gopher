@@ -334,7 +334,11 @@ PY
   fi
   if [[ $need_add -eq 1 ]]; then
     local added
-    added="$(gcloud secrets versions add "$sec" --project "$PROJECT" --data-file="$file_path" --format='value(name)')"
+    # This runs in $(...), where errexit is off: fail explicitly, or the
+    # caller gets an empty version and renders a URI ending in versions/.
+    added="$(gcloud secrets versions add "$sec" --project "$PROJECT" --data-file="$file_path" --format='value(name)')" \
+      || die "Secret Manager versions add $sec failed"
+    [[ -n "$added" ]] || die "Secret Manager versions add $sec returned no version"
     echo "${added##*/}"
   else
     echo "$current_ver"
@@ -687,11 +691,14 @@ PY
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
     for item in json.load(f):
-        print(f"{item['domain']}\t{item['slug']}\t{item['file']}\t{item['version']}")
+        # \x1f, not a tab: read treats tabs as whitespace and merges
+        # adjacent ones, so an empty file field would shift the version
+        # into it (and the URI would end in versions/).
+        print("\x1f".join([item["domain"], item["slug"], item["file"], item["version"]]))
 PY
 
     : > "$tmp/domain_uris.tsv"
-    while IFS=$'\t' read -r dom slug dfile dver; do
+    while IFS=$'\x1f' read -r dom slug dfile dver; do
       [[ -n "$dom" ]] || continue
       sec_dom="${SECRET_PREFIX}-google-client-${slug}"
       sm_secrets_to_bind+=("$sec_dom")
@@ -715,9 +722,13 @@ PY
           resolved_dom="$(sm_ensure_and_sync_file "$sec_dom" "$tmp/dom-${slug}.json")"
         fi
       fi
+      [[ -n "$resolved_dom" ]] || die "no Secret Manager version resolved for $sec_dom"
       printf '%s\tsm://projects/%s/secrets/%s/versions/%s\n' "$dom" "$PROJECT" "$sec_dom" "$resolved_dom" >> "$tmp/domain_uris.tsv"
     done < "$tmp/domain_plan.tsv"
 
+    for v in ver_gc ver_kr ver_cl; do
+      [[ -n "${!v}" ]] || die "no Secret Manager version resolved for $v"
+    done
     uri_gc="sm://projects/${PROJECT}/secrets/${sec_gc}/versions/${ver_gc}"
     uri_kr="sm://projects/${PROJECT}/secrets/${sec_kr}/versions/${ver_kr}"
     uri_cl="sm://projects/${PROJECT}/secrets/${sec_cl}/versions/${ver_cl}"

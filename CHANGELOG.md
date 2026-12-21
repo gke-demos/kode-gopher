@@ -4,6 +4,10 @@ All notable changes to kode-gopher are recorded here. The format follows [Keep a
 
 ## [Unreleased]
 
+### Fixed
+
+- **`scripts/deploy-gke-server.sh` keeps a pinned per-domain Google client version.** With `SECRET_STORE=secret-manager` and `DOMAIN_GOOGLE_CLIENT_SECRET_VERSIONS` set, and no `DOMAIN_GOOGLE_CLIENT_FILES` for that domain, the pin was read as a file path. The server then got a Secret Manager URI ending in `versions/` and crash-looped, and `--dry-run` showed the secret's latest version instead. The script now also stops before applying anything if a Secret Manager version comes back empty, including when `gcloud secrets versions add` fails.
+
 ## [0.9.0] - 2026-12-21
 
 `execute_go_code` repairs unused and missing imports and builds once more (new `repaired` output field), runs a `package main` file with `func run` as a snippet, adds a missing `package` clause, and accepts plain JSON in a full program's `result.json`. Also: the prewarmed `gkeutil.Workload` evidence bundle for one workload, broader credential masking in `gkeutil`, tool-description guidance on when to use `sdk/gkeutil`, and security bumps (Go 1.26.12, `golang.org/x/net` v0.64.0, OpenTelemetry v1.47.0, `go-jose` v4.1.6). Redeploy to pick up the new server and sandbox images; the deploy script refreshes the warm pool automatically. Documentation: https://gke-demos.github.io/kode-gopher/.
