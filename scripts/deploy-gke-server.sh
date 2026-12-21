@@ -894,7 +894,8 @@ fi
 
 step "apply"
 k apply -k "$work"
-k -n "$NS" rollout status deployment/kode-gopher --timeout=300s
+k -n "$NS" rollout status deployment/kode-gopher --timeout=300s \
+  || die "the new kode-gopher pod didn't become Ready; the previous pod keeps serving. See: kubectl -n $NS describe pods -l component=server; kubectl -n $NS logs -l component=server --tail=20. To drop the new ReplicaSet: kubectl -n $NS rollout undo deployment/kode-gopher"
 
 # A new sandbox image only reaches new sessions once the warm pool's
 # old-image sandboxes are replaced; agent-sandbox doesn't do it.

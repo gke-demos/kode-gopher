@@ -1077,3 +1077,20 @@ The k8s set's seven scenarios pass on every driver and model (35/35 twice, befor
 - **Its own set, not more k8s scenarios.** The fixtures create several namespaces and take minutes to set up, and the facts need the judge. A separate set keeps the k8s set fast, deterministic-gradable and comparable with the earlier baselines.
 - **Judge only.** No match patterns: a pattern can't tell an answer that names the CronJob as the cause from one that names it and rules it out. `run --set hard` refuses to start without `--judge-model`.
 - **metrics-server in `up.sh`.** `replica-fight` needs a working HPA. The agent's reader identity is not granted `metrics.k8s.io`, so no fact relies on `kubectl top`-style usage: an agent sees CPU throttling only through the app's own logs and the HPA's status.
+
+---
+
+## Server rollouts: `RollingUpdate` with `maxUnavailable: 0`, not `Recreate` — 2026-12-21
+
+The server Deployment (`manifests/overlays/gke-server/deployment.yaml`) used `Recreate` with one replica, so that two pods never split the in-memory sessions and OAuth replay cache. On 2026-12-21 the v0.9.0 deploy to the production server rendered a bad flag: a per-domain Google client URI ending in `versions/`, from a deploy-script bug fixed in #111. `Recreate` stopped the running 0.8.0 pod first. The new pod crash-looped at startup, and the server was down for about 6 minutes, until the flag was patched. Any deploy whose new pod can't start had the same outcome.
+
+### Decision
+`RollingUpdate` with `maxSurge: 1`, `maxUnavailable: 0`, and `minReadySeconds: 30`. The old pod is stopped only after the new one has passed readiness for 30 s. The server exits at startup on bad configuration, so such a deploy now stalls with the old pod serving. 30 s covers the load balancer's health check on the new endpoint: after the patched pod went Ready on 2026-12-21, `/healthz` through the load balancer returned 503 for roughly 20–30 s. The deploy script's `rollout status` failure now says the old pod is still serving and how to roll back.
+
+### What the overlap costs
+For about `minReadySeconds`, both pods take requests.
+- **Sessions:** a request for a session the other pod holds gets an unknown-session error, and the client re-initializes. `Recreate` ended every session at every deploy anyway, so nothing gets worse.
+- **Replay cache:** an authorization code or refresh token spent on one pod could be accepted once on the other during the overlap. A restart already forgets the cache, and that was accepted (see "Replay cache" in `design-in-cluster.md`). The overlap adds about 30 s of the same exposure per deploy.
+- **Capacity:** a surge pod needs room. On Autopilot that can mean a new node and a slower rollout.
+
+Both costs are small next to a deploy that can take the server down. Running several replicas for availability (node maintenance, zone loss) is a separate change: it needs session routing and a shared replay cache. It's tracked in its own issue.
