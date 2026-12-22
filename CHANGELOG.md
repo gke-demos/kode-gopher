@@ -6,7 +6,7 @@ All notable changes to kode-gopher are recorded here. The format follows [Keep a
 
 ### Changed
 
-- **The shared server rolls out with `RollingUpdate` instead of `Recreate`.** The deploy script now starts the new pod beside the old one, and the old pod stops only after the new one has been ready for 30 seconds (`maxUnavailable: 0`, `minReadySeconds: 30`). A new pod that can't start, for example because of a bad flag or an unreadable secret, stalls the rollout and the old pod keeps serving; before, it took the server down until fixed. Open MCP sessions still end at a deploy, and during the overlap a request may reach either pod. See [Operations](https://gke-demos.github.io/kode-gopher/deploy/operations/).
+- **The shared server rolls out with `RollingUpdate` instead of `Recreate`.** The deploy script now starts the new pod beside the old one, and the old pod stops only after the new one has been ready for 30 seconds (`maxUnavailable: 0`, `minReadySeconds: 30`). A new pod that can't start, for example because of a bad flag or an unreadable secret, stalls the rollout and the old pod keeps serving; before, it took the server down until fixed. The old pod also keeps serving for 15 seconds after it starts terminating (a `preStop` sleep), while the load balancer stops routing to it. Open MCP sessions still end at a deploy, and during the overlap a request may reach either pod. See [Operations](https://gke-demos.github.io/kode-gopher/deploy/operations/).
 
 ### Fixed
 

@@ -84,7 +84,8 @@ spec:
         runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      # Sessions end on SIGTERM, closing their sandboxes.
+      # Sessions end on SIGTERM, closing their sandboxes. The grace
+      # period covers the preStop sleep (15 s) plus that shutdown.
       terminationGracePeriodSeconds: 60
       containers:
         - name: kode-gopher
@@ -119,6 +120,14 @@ spec:
               port: http
             periodSeconds: 10
             failureThreshold: 3
+          # The server stops listening as soon as it gets SIGTERM, but
+          # the load balancer keeps sending it requests for a few seconds
+          # after the pod starts terminating. Keep serving through that
+          # window, so a rollout drops no requests.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 15
           resources:
             requests:
               cpu: 250m
