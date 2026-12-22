@@ -1093,8 +1093,10 @@ The server also gets a `preStop` sleep of 15 s. It closes its listener as soon a
 - **kg-sandbox** (old pod with the 15 s sleep): termination started about 21:56:21, the endpoint left the NEG at 21:56:34, and SIGTERM followed at about 21:56:36. **One probe failed at 21:56:44**, 10 s after the endpoint left the NEG.
 - **Production** (old pod with no sleep, the switch from `Recreate`): the old pod stopped at 21:58:44, and probes failed until 21:58:51. The endpoint left the NEG at 21:58:57, and **one more probe failed at 21:59:08**, 24 s after termination started.
 
-So the endpoint leaves the NEG about 13 s after termination starts, and Google's global load balancer keeps routing to it for about 10 s after that. On production the last failed probe was 24 s after termination started (21:59:08), and the next one succeeded 27 s after (21:59:11). The pod therefore has to keep serving for at least about 27 s, and 45 s leaves about 18 s of margin.
-- **Validation** (kg-sandbox, `kubectl rollout restart`, old pod with the 45 s sleep): termination started 22:04:26, the endpoint left the NEG at 22:04:38, and SIGTERM came at about 22:05:11. **0 of 243 probes failed** between 22:03:37 and 22:05:55. The grace period is the sleep plus `RunHTTP`'s 60 s shutdown timeout. Each pod deletion takes 30 s longer than with 15 s, which is acceptable at one replica.
+So the endpoint leaves the NEG about 13 s after termination starts, and Google's global load balancer keeps routing to it for about 10 s after that. On production the last failed probe started 24 s after termination started (21:59:08). A failed probe waits out curl's 3 s timeout, so the next sample, which succeeded, came at 21:59:11. Routing to the old pod therefore ended between 24 s and 27 s after termination started. The pod has to keep serving for at least that long, and 45 s leaves 18 s or more of margin.
+- **Validation** (kg-sandbox, `kubectl rollout restart`, old pod with the 45 s sleep): termination started 22:04:26, the endpoint left the NEG at 22:04:38, and SIGTERM came at about 22:05:11. **0 of 243 probes failed** between 22:03:37 and 22:05:55.
+
+The grace period is the sleep plus `RunHTTP`'s 60 s shutdown timeout. Each pod deletion takes 30 s longer than with 15 s, which is acceptable at one replica.
 
 ### What the overlap costs
 For about `minReadySeconds`, both pods take requests.
