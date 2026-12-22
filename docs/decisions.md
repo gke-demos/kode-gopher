@@ -1089,6 +1089,12 @@ The server Deployment (`manifests/overlays/gke-server/deployment.yaml`) used `Re
 
 The server also gets a `preStop` sleep of 15 s. It closes its listener as soon as it receives SIGTERM, but the load balancer keeps routing to a terminating pod for a few seconds. On kg-sandbox, the first `RollingUpdate` rollout without the sleep lost one 2-second `/healthz` probe at the moment the old pod stopped. The kubelet counts the sleep against `terminationGracePeriodSeconds`, so the grace period goes from 60 s to 75 s, keeping the full 60 s that `RunHTTP`'s shutdown timeout gives sessions to release their sandboxes. Kubernetes 1.30+ runs the sleep without a `sleep` binary in the image.
 
+**Raised to 45 s (grace period 105 s), 2026-12-22.** 15 s wasn't enough. Deploying `main` with a 0.5 s `/healthz` probe through the load balancer:
+- **kg-sandbox** (old pod with the 15 s sleep): termination started about 21:56:21, the endpoint left the NEG at 21:56:34, and SIGTERM followed at about 21:56:36. **One probe failed at 21:56:44**, 10 s after the endpoint left the NEG.
+- **Production** (old pod with no sleep, the switch from `Recreate`): the old pod stopped at 21:58:44, and probes failed until 21:58:51. The endpoint left the NEG at 21:58:57, and **one more probe failed at 21:59:08**, 24 s after termination started.
+
+So the endpoint leaves the NEG about 13 s after termination starts, and Google's global load balancer keeps routing to it for about 10 s after that. The pod has to keep serving for at least about 26 s. 45 s gives margin. The grace period is the sleep plus `RunHTTP`'s 60 s shutdown timeout. Each pod deletion takes 30 s longer than with 15 s, which is acceptable at one replica.
+
 ### What the overlap costs
 For about `minReadySeconds`, both pods take requests.
 - **Sessions:** a request for a session the other pod holds gets an unknown-session error, and the client re-initializes. `Recreate` ended every session at every deploy anyway, so nothing gets worse.

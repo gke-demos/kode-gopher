@@ -34,7 +34,7 @@ The warm pool doesn't pick up a new sandbox image on its own: agent-sandbox keep
 - **Sessions:** one MCP session holds one sandbox. Idle sessions end after 15 minutes, and each user may hold 2 sandboxes at once.
 - **Crash cleanup:** sandbox claims carry a 10-minute lease that kode-gopher renews, so if the server dies, its sandboxes are cleaned up.
 - **One replica:** sessions and the token replay cache live in memory. A restart ends open MCP sessions, which clients reopen, and forgets the replay cache.
-- **Rollouts:** a deploy starts the new pod next to the old one and stops the old pod only after the new one has been ready for 30 seconds. The old pod keeps serving for 15 seconds after it starts terminating, while the load balancer stops sending it requests, then ends its sessions. If the new pod can't start, the deploy script stops with an error and the old pod keeps serving; `kubectl -n codemode rollout undo deployment/kode-gopher` removes the failed pod.
+- **Rollouts:** a deploy starts the new pod next to the old one and stops the old pod only after the new one has been ready for 30 seconds. The old pod keeps serving for 45 seconds after it starts terminating, while the load balancer stops sending it requests, then ends its sessions. If the new pod can't start, the deploy script stops with an error and the old pod keeps serving; `kubectl -n codemode rollout undo deployment/kode-gopher` removes the failed pod.
 - **Tokens:**
   - kode-gopher access tokens last up to 15 minutes;
   - refresh tokens last 30 days, renewed by each use;

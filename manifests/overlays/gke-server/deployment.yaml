@@ -86,9 +86,9 @@ spec:
           type: RuntimeDefault
       # Sessions end on SIGTERM, closing their sandboxes. The kubelet
       # counts the preStop sleep against the grace period, so it is the
-      # sleep (15 s) plus RunHTTP's 60 s shutdown timeout
+      # sleep (45 s) plus RunHTTP's 60 s shutdown timeout
       # (internal/mcp/http.go). Change them together.
-      terminationGracePeriodSeconds: 75
+      terminationGracePeriodSeconds: 105
       containers:
         - name: kode-gopher
           image: ghcr.io/gke-demos/kode-gopher/server:main
@@ -123,13 +123,15 @@ spec:
             periodSeconds: 10
             failureThreshold: 3
           # The server stops listening as soon as it gets SIGTERM, but
-          # the load balancer keeps sending it requests for a few seconds
-          # after the pod starts terminating. Keep serving through that
-          # window, so a rollout drops no requests.
+          # the load balancer keeps sending it requests after the pod
+          # starts terminating: about 13 s until the endpoint leaves the
+          # NEG, then about 10 s more until Google's load balancer stops
+          # routing to it (measured 2026-12-22). Keep serving through
+          # that window, with margin, so a rollout drops no requests.
           lifecycle:
             preStop:
               sleep:
-                seconds: 15
+                seconds: 45
           resources:
             requests:
               cpu: 250m
