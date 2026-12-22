@@ -1087,6 +1087,8 @@ The server Deployment (`manifests/overlays/gke-server/deployment.yaml`) used `Re
 ### Decision
 `RollingUpdate` with `maxSurge: 1`, `maxUnavailable: 0`, and `minReadySeconds: 30`. The old pod is stopped only after the new one has passed readiness for 30 s. The server exits at startup on bad configuration, so such a deploy now stalls with the old pod serving. 30 s covers the load balancer's health check on the new endpoint: after the patched pod went Ready on 2026-12-21, `/healthz` through the load balancer returned 503 for roughly 20–30 s. The deploy script's `rollout status` failure now says the old pod is still serving and how to roll back.
 
+The server also gets a `preStop` sleep of 15 s. It closes its listener as soon as it receives SIGTERM, but the load balancer keeps routing to a terminating pod for a few seconds. On kg-sandbox, the first `RollingUpdate` rollout without the sleep lost one 2-second `/healthz` probe at the moment the old pod stopped. The sleep fits in the existing 60 s grace period, and Kubernetes 1.30+ runs it without a `sleep` binary in the image.
+
 ### What the overlap costs
 For about `minReadySeconds`, both pods take requests.
 - **Sessions:** a request for a session the other pod holds gets an unknown-session error, and the client re-initializes. `Recreate` ended every session at every deploy anyway, so nothing gets worse.
