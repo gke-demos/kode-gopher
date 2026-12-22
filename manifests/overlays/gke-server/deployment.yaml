@@ -84,8 +84,11 @@ spec:
         runAsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      # Sessions end on SIGTERM, closing their sandboxes.
-      terminationGracePeriodSeconds: 60
+      # Sessions end on SIGTERM, closing their sandboxes. The kubelet
+      # counts the preStop sleep against the grace period, so it is the
+      # sleep (15 s) plus RunHTTP's 60 s shutdown timeout
+      # (internal/mcp/http.go). Change them together.
+      terminationGracePeriodSeconds: 75
       containers:
         - name: kode-gopher
           image: ghcr.io/gke-demos/kode-gopher/server:main
@@ -119,6 +122,14 @@ spec:
               port: http
             periodSeconds: 10
             failureThreshold: 3
+          # The server stops listening as soon as it gets SIGTERM, but
+          # the load balancer keeps sending it requests for a few seconds
+          # after the pod starts terminating. Keep serving through that
+          # window, so a rollout drops no requests.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 15
           resources:
             requests:
               cpu: 250m
